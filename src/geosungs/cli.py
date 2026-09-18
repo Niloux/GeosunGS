@@ -44,6 +44,7 @@ def main():
     p = sub.add_parser("evaluate")
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--output", required=True, help="New evaluation output directory")
+    p.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE")
     sub.add_parser("doctor")
     args = parser.parse_args()
     try:
@@ -69,7 +70,7 @@ def main():
         elif args.command == "evaluate":
             from .evaluation import evaluate_checkpoint
 
-            print(json.dumps(evaluate_checkpoint(args.checkpoint, args.output), indent=2))
+            evaluate_checkpoint(args.checkpoint, args.output, args.set)
         elif args.command == "export":
             from .trainer import export_checkpoint
 

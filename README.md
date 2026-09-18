@@ -17,7 +17,7 @@ scripts/run.sh geosungs doctor
 
 ## 数据与训练
 
-完整配置模板见 [configs/full.yaml](configs/full.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、全训练集评估）。其他场景使用前修改数据和输出路径。
+完整配置模板见 [configs/full.yaml](configs/full.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。其他场景使用前修改数据和输出路径。
 
 ```text
 scene/
@@ -46,7 +46,7 @@ scripts/run.sh geosungs train --config configs/full.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
 ```
 
-可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。这是简单图像级切分，不是时间段或 rig 级切分。
+可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.use_test_split=true` 且 `data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。设置 `data.use_test_split=false, data.test_every=8` 则全部图训练、每 8 张取一张评估。`train.eval_steps: [3000, 7000]` 精确指定评估步数，不自动追加结束步；`[]` 关闭训练中的评估。`train.save_steps: [3000, 7000, 30000]` 指定检查点保存步数，同样不自动追加结束步。这是简单图像级切分，不是时间段或 rig 级切分。
 
 `DefaultStrategy` 没有硬数量上限；`train.max_gaussians` 仅用于 MCMC。上游的 [3DGUT 文档](https://github.com/nerfstudio-project/gsplat/blob/28e794ca44a4c25ffc39175370c5ee7b38bfcc36/docs/3dgut.md)说明完整 3DGUT 使用 MCMC，训练入口也提示 Default 与 Eval3D 不兼容。框架只禁止 `eval3d=true + strategy=default`；不将该限制泛化为所有鱼眼投影。
 
@@ -68,9 +68,10 @@ scripts/run.sh geosungs train --config configs/full.yaml \
 
 - `config.yaml`、`environment.json`、`dataset.json`：有效配置、后端版本、相机和图像切分。
 - `runtime.log`：从启动开始记录阶段、耗时、训练摘要及错误堆栈，初始化失败也保留。
-- `train.jsonl`、`eval.jsonl`：结构化训练日志与逐次评估汇总。
-- `stats.csv`：训练、检查点大小／资源统计、各评估分支指标。
-- `eval/<step>/`：逐图 L1／PSNR／SSIM／LPIPS、对比图、误差图、前景深度／alpha 和文件清单；评估时 RGB 截断到 `[0,1]`。
+- `stats.csv`：唯一的结构化时间序列，记录训练、检查点大小／资源统计、各评估分支指标。
+- `eval/index.html`：评估记录入口，按步数选择报告；浏览器直接打开，无需服务器。
+- `eval/<step>/index.html`：按 L／R 分组的缩略图总览，支持原图名搜索、指标排序、分支切换、大图并排／滑动对比和左右键翻图。
+- `eval/<step>/images/<镜头>/<原图相对路径>/`：保留原图名的图像产物；逐图指标见同次评估的 `metrics.json`。
 - `checkpoints/step_*.pt`：前景／天空 Gaussian、优化器、策略、随机数和采样器状态，步数表示已完成更新次数。
 - `sky.ply`：启用天空时额外导出的独立天空资产。
 - `model.ply`：标准 Gaussian PLY，保持世界坐标，固定导出 SH 0 阶（DC 颜色）。
@@ -101,7 +102,7 @@ scripts/run.sh geosungs export \
 
 评估与导出的完整配置及命令见 [评估、统计与导出](docs/evaluation_export.md)。所有指标统一使用 masks 有效区域（与相机有效视域取交集），不按是否启用天空拆分指标。
 
-终端交互运行时，初始化索引、PCA 分块和评估显示进度条；训练显示步数、速度、剩余时间、损失、高斯数量和当前分配显存。阶段开始／结束有日志，长阶段每 15 秒输出进行中提示。重定向输出时不显示动态进度条，仍输出阶段与定期训练摘要。可用 `tail -f runs/展厅/runtime.log` 查看日志。进度条 ETA 是基于已执行工作的估算，评估和保存会影响总耗时。
+终端交互运行时，初始化索引、PCA 分块和评估显示进度条；训练显示步数、速度、剩余时间、损失、高斯数量和当前分配显存。阶段开始／结束有日志，长阶段每 15 秒输出进行中提示。重定向输出时不显示动态进度条，仍输出阶段、定期训练摘要和评估完成张数／速度／ETA；评估结束按 raw 和补偿分支列出 PSNR、SSIM、LPIPS、L1。可用 `tail -f runs/展厅/runtime.log` 查看日志。进度条 ETA 是基于已执行工作的估算，评估和保存会影响总耗时。
 
 为了保留初始化错误，训练启动时即创建输出目录及 runtime.log；若初始化失败，修正配置后使用新的输出目录，或自行整理失败目录后再重试。正在运行的进程不会自动加载代码修改。
 

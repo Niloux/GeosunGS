@@ -124,14 +124,16 @@ class Scene:
         if not np.isfinite(self.points).all():
             raise ValueError("Non-finite COLMAP points")
         self.train_ids = [
-            i for i in range(len(self.records)) if cfg.test_every == 0 or i % cfg.test_every != 0
+            i
+            for i in range(len(self.records))
+            if not cfg.use_test_split or cfg.test_every == 0 or i % cfg.test_every != 0
         ]
         self.eval_ids = [
             i for i in range(len(self.records)) if cfg.test_every == 0 or i % cfg.test_every == 0
         ]
         if not self.train_ids:
             raise ValueError("Split leaves no training views; set data.test_every=0 or add views")
-        self.eval_split = "train" if cfg.test_every == 0 else "val"
+        self.eval_split = "val" if cfg.use_test_split and cfg.test_every else "train"
         centers = np.array([-r[4][:3, :3].T @ r[4][:3, 3] for r in self.records])
         self.center = centers.mean(0).astype(np.float32)
         self.camera_centers = centers

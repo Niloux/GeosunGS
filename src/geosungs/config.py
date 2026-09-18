@@ -17,6 +17,7 @@ class DataConfig:
     masks: str | None = None  # Same relative name: stem.png or original-extension.png.
     downsample: int = 1
     test_every: int = 8  # 0: all-view training, evaluation is explicitly train-split.
+    use_test_split: bool = True  # False: train on all views, evaluate every test_every views.
     fisheye_fov: float = 160.0
     workers: int = 2  # CPU decode threads; 0 keeps synchronous loading.
     prefetch: int = 4  # Bounded number of queued images.
@@ -72,7 +73,10 @@ class AppearanceConfig:
 class EvalConfig:
     lpips: bool = True
     artifacts: bool = True
+    artifact_views: int = 0  # 0: all evaluated views; positive: evenly spaced preview limit.
     artifact_queue: int = 2
+    artifact_workers: int = 2
+    png_compress_level: int = 1  # Lossless; lower compression trades disk space for CPU time.
     depth_max: float = 100.0
 
 
@@ -91,8 +95,8 @@ class TrainConfig:
     refine_stop: int = 15000
     refine_every: int = 100
     max_gaussians: int = 1000000  # MCMC only; DefaultStrategy has no hard cap.
-    eval_every: int = 7000
-    save_every: int = 7000
+    eval_steps: list[int] = field(default_factory=lambda: [7000, 30000])
+    save_steps: list[int] = field(default_factory=lambda: [7000, 30000])
     log_every: int = 100
 
 
@@ -143,8 +147,10 @@ class Config:
             raise ValueError("data.masks must be a nonempty path string or null")
         if not isinstance(self.output, str) or not self.output:
             raise ValueError("output is required")
-        if self.data.downsample < 1 or self.data.test_every < 0 or self.data.test_every == 1:
-            raise ValueError("downsample >= 1; test_every must be 0 or >= 2")
+        if self.data.downsample < 1 or self.data.test_every < 0:
+            raise ValueError("downsample >= 1; test_every must be nonnegative")
+        if self.data.use_test_split and self.data.test_every == 1:
+            raise ValueError("test_every=1 requires data.use_test_split=false")
         if self.data.gpu_prefetch < 1:
             raise ValueError("data.gpu_prefetch must be >=1")
         if self.data.workers < 0 or self.data.prefetch < 1:
@@ -157,15 +163,25 @@ class Config:
             raise ValueError("initial_opacity must be in (0, 1)")
         if self.evaluation.artifact_queue < 1 or self.evaluation.depth_max <= 0:
             raise ValueError("evaluation queue and depth_max must be positive")
+        if self.evaluation.artifact_workers < 1:
+            raise ValueError("evaluation.artifact_workers must be positive")
+        if not 0 <= self.evaluation.png_compress_level <= 9:
+            raise ValueError("evaluation.png_compress_level must be in 0..9")
+        if self.evaluation.artifact_views < 0:
+            raise ValueError("evaluation.artifact_views must be nonnegative")
         t = self.train
+        for name in ("eval_steps", "save_steps"):
+            schedule = getattr(t, name)
+            if not isinstance(schedule, list) or any(
+                type(step) is not int or step < 1 or step > t.steps for step in schedule
+            ):
+                raise ValueError(f"train.{name} must be a list of steps in 1..train.steps")
+            setattr(t, name, sorted(set(schedule)))
         if t.strategy not in ("default", "mcmc"):
             raise ValueError("strategy must be default or mcmc")
         if t.eval3d and t.strategy != "mcmc":
             raise ValueError("Eval3D requires MCMC; upstream DefaultStrategy is incompatible")
-        if (
-            min(t.steps, t.eval_every, t.save_every, t.log_every, t.refine_every, t.max_gaussians)
-            < 1
-        ):
+        if min(t.steps, t.log_every, t.refine_every, t.max_gaussians) < 1:
             raise ValueError("steps, intervals and max_gaussians must be positive")
         if not 0 <= t.refine_start <= t.refine_stop:
             raise ValueError("require 0 <= refine_start <= refine_stop")

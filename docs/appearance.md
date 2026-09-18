@@ -66,7 +66,7 @@ appearance:
 | `global_local` | 训练图、组合模式 | 全局＋局部网格；网格未开启时等于 global |
 | `shared_vignetting` | 留出图 | 仅所属相机组的渐晕 |
 
-留出图不会创建或拟合专属曝光／网格，也不会使用 GT 估计补偿。留出集模式下额外均匀抽取最多 `eval_train_views` 张固定训练视图，输出到 `eval/<step>/train/`；`eval.jsonl` 的 `training_sample` 单独记录其汇总，避免混入验证指标。全图训练模式直接评估训练图。对比 PNG 的列顺序写在每图 `columns` 中：GT、raw、随后各补偿分支。
+留出图不会创建或拟合专属曝光／网格，也不会使用 GT 估计补偿。留出集模式下额外均匀抽取最多 `eval_train_views` 张固定训练视图，输出到 `eval/<step>/train/`；`stats.csv` 以 `split=train` 单独记录其汇总，避免混入验证指标。全图训练模式直接评估训练图。对比 PNG 的列顺序写在每图 `columns` 中：GT、raw、随后各补偿分支。
 
 训练日志 `psnr` 是当前采样图的原始渲染 PSNR，`appearance_psnr` 是补偿结果；另外记录 mode、实际使用的全局／网格 LR、网格启用状态、渐晕正则、加权 TV 和有效像素上的输出饱和通道比例。`loss` 是补偿图像损失加各项正则。
 

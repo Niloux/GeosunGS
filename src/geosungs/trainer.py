@@ -130,9 +130,28 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
         for key in ("workers", "prefetch", "gpu_prefetch"):
             old["data"].pop(key, None)
             current["data"].pop(key, None)
+        # Evaluation controls may change, but never the training members/order.
+        previous_data = old["data"]
+        previous_train_ids = [
+            i
+            for i in range(len(scene.records))
+            if not previous_data["use_test_split"]
+            or previous_data["test_every"] == 0
+            or i % previous_data["test_every"] != 0
+        ]
+        if previous_train_ids == scene.train_ids:
+            for key in ("test_every", "use_test_split"):
+                old["data"].pop(key)
+                current["data"].pop(key)
+        for key in ("eval_steps", "save_steps"):
+            old["train"].pop(key)
+            current["train"].pop(key)
+        old.pop("evaluation")
+        current.pop("evaluation")
         if old != current:
             raise ValueError(
-                "Resume requires identical data/model/train config; only output and input scheduling may change"
+                "Resume requires identical training data/model/config; only output, input scheduling "
+                "and evaluation/checkpoint schedules (preserving training membership) may change"
             )
     if saved and (saved.get("appearance") is not None) != (cfg.appearance.mode != "off"):
         raise ValueError("Checkpoint appearance state does not match configured mode")
@@ -208,12 +227,14 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
             restore_adam(optimizer, saved["sky_optimizers"][key])
         checkpoint.restore_rng(saved, sampler)
     strategy.check_sanity(params, optimizers)
+    eval_steps = set(cfg.train.eval_steps)
+    save_steps = set(cfg.train.save_steps)
     logger.info(
-        "开始训练 | step=%s → %s | 评估间隔=%s | 保存间隔=%s",
+        "开始训练 | step=%s → %s | 本次评估步数=%s | 本次保存步数=%s",
         start,
         end,
-        cfg.train.eval_every,
-        cfg.train.save_every,
+        sorted(step for step in eval_steps if start < step <= end),
+        sorted(step for step in save_steps if start < step <= end),
     )
     logger.info("CUDA Adam 更新使用 fused 实现（空参数使用普通路径）")
     logger.info("训练 SSIM 使用 separable | 评估保持 reference")
@@ -223,8 +244,6 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
     started = time.monotonic()
     last_display = started
     with (
-        (output / "train.jsonl").open("w") as log,
-        (output / "eval.jsonl").open("w") as eval_log,
         InputPipeline(
             scene,
             sampler,
@@ -346,10 +365,8 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                             .item()
                         ),
                     )
-                row.update(region="mask_valid", split="train")
+                row.update(split="train")
                 write_stats(output, "train", row)
-                log.write(json.dumps(row) + "\n")
-                log.flush()
                 logger.info(
                     "训练 | %s/%s | loss=%.5f | PSNR=%.2f | Gaussian=%s | 已用=%.1fs",
                     done,
@@ -363,7 +380,7 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
             inputs.release()
             profile.end_step()
             # Save before evaluation; a failed image export still leaves a resumable model.
-            if done % cfg.train.save_every == 0 or done == end:
+            if done in save_steps:
                 with stage(f"保存检查点 step={done}"):
                     checkpoint.save(
                         output / "checkpoints" / f"step_{done:06d}.pt",
@@ -393,14 +410,9 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                         "peak_vram_bytes": torch.cuda.max_memory_allocated(),
                     },
                 )
-            if done % cfg.train.eval_every == 0 or done == end:
+            if done in eval_steps:
                 with stage(f"评估 step={done}，{scene.eval_split} 集 {len(scene.eval_ids)} 张图"):
-                    metrics = evaluate(params, scene, cfg, done, output, sky, appearance)
-                logger.info(
-                    "评估 | mask_valid | PSNR=%.3f | SSIM=%.4f", metrics["psnr"], metrics["ssim"]
-                )
-                eval_log.write(json.dumps(metrics) + "\n")
-                eval_log.flush()
+                    evaluate(params, scene, cfg, done, output, sky, appearance)
     with stage("导出 PLY"):
         export_params(params, output / "model.ply")
         if sky is not None:

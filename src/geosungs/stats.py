@@ -1,4 +1,4 @@
-"""One append-only CSV for training, checkpoints and mask-valid evaluation."""
+"""One append-only CSV for training, checkpoints and evaluation."""
 
 import csv
 import json
@@ -8,13 +8,14 @@ FIELDS = [
     "stage",
     "step",
     "split",
-    "region",
     "branch",
     "views",
     "valid_pixels",
+    "loss",
     "l1",
     "ssim",
     "psnr",
+    "appearance_psnr",
     "lpips",
     "gaussians",
     "sky_gaussians",
