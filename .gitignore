@@ -16,7 +16,7 @@ wheels/
 .pytest_cache/
 .ruff_cache/
 
-# Local example configurations; mcmc.yaml is the maintained training config
+# Local example configurations; mcmc.yaml and adc.yaml are the tracked training configs
 /configs/baseline.yaml
 /configs/fisheye.yaml
 /configs/exposure.yaml

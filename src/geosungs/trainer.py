@@ -29,6 +29,11 @@ from .stats import write_stats
 
 
 def make_strategy(cfg, scale):
+    if cfg.strategy == "adc":
+        from .strategy import GSStrategy
+
+        strategy = GSStrategy(cfg, scene_scale=scale)
+        return strategy, strategy.initialize_state()
     from gsplat.strategy import DefaultStrategy, MCMCStrategy
 
     kwargs = dict(
@@ -59,8 +64,8 @@ def validate_scene(scene, cfg):
             raise ValueError(
                 f"sky.radius must exceed foreground/camera extent {extent:.3f} in world units"
             )
-    if cfg.train.strategy == "mcmc" and len(scene.points) > cfg.train.max_gaussians:
-        raise ValueError("Initial foreground points exceed MCMC max_gaussians")
+    if cfg.train.strategy in ("mcmc", "adc") and len(scene.points) > cfg.train.max_gaussians:
+        raise ValueError(f"Initial foreground points exceed {cfg.train.strategy} max_gaussians")
     for camera in scene.cameras.values():
         if cfg.evaluation.lpips and min(camera.width, camera.height) < 64:
             raise ValueError("LPIPS needs images >=64x64; set evaluation.lpips=false")
@@ -219,9 +224,21 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
     if saved:
         for key, optimizer in optimizers.items():
             restore_adam(optimizer, saved["optimizers"][key])
+        # Keep this strategy's state keys and take their values from the checkpoint, so a
+        # resumed run with a different strategy drops the buffers it cannot use.
+        saved_state = saved["strategy_state"]
+        dropped = sorted(set(saved_state) - set(state))
+        if dropped:
+            logger.warning("检查点中的策略状态不适用于当前策略，已忽略：%s", dropped)
         state = {
-            k: v.to(device) if isinstance(v, torch.Tensor) else v
-            for k, v in saved["strategy_state"].items()
+            key: (
+                saved_state[key].to(device)
+                if isinstance(saved_state[key], torch.Tensor)
+                else saved_state[key]
+            )
+            if key in saved_state
+            else value
+            for key, value in state.items()
         }
         for key, optimizer in sky_optimizers.items():
             restore_adam(optimizer, saved["sky_optimizers"][key])
@@ -312,12 +329,21 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
             with profile.region("gaussian_update"):
                 for optimizer in (*optimizers.values(), *sky_optimizers.values()):
                     optimizer.step()
-                    optimizer.zero_grad(set_to_none=True)
             if sky is not None:
                 clamp_sky_colors(sky)
-            kwargs = {"lr": lr} if cfg.train.strategy == "mcmc" else {"packed": False}
+            # ADC and the upstream default strategy read gradients, so they must see them
+            # before zero_grad; MCMC only reads parameters. Order is otherwise unchanged.
+            if cfg.train.strategy == "mcmc":
+                kwargs = {"lr": lr}
+            elif cfg.train.strategy == "adc":
+                kwargs = {"sensor_position": torch.inverse(sample["viewmat"])[..., :3, 3]}
+            else:
+                kwargs = {"packed": False}
             with profile.region("strategy"):
                 strategy.step_post_backward(params, optimizers, state, step, info, **kwargs)
+            with profile.region("gradient_reset"):
+                for optimizer in (*optimizers.values(), *sky_optimizers.values()):
+                    optimizer.zero_grad(set_to_none=True)
             done = step + 1
             now = time.monotonic()
             if now - last_display >= 1 or done == start + 1 or done == end:

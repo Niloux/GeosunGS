@@ -67,11 +67,11 @@ appearance:
   eval_train_views: 8            # 有验证集且开启补偿时，额外评估的固定训练图数量上限
                              # 不留出验证集时由 test_every 控制抽样，不受此项限制
 
-# 训练与增密：Default 和 MCMC 的具体增密规则由当前锁定的 gsplat 实现
+# 训练与增密：MCMC 的具体增密规则由当前锁定的 gsplat 实现；ADC 版见 configs/adc.yaml
 train:
   steps: 15000                   # 总训练更新次数
   seed: 42                       # 随机种子
-  strategy: mcmc                 # default / mcmc；Eval3D 要求 mcmc
+  strategy: mcmc                 # default / mcmc / adc；Eval3D 要求 mcmc 或 adc
   eval3d: true                   # 启用上游 Eval3D 渲染路径；不能搭配 default
   means_lr: 0.00016              # 初始位置学习率，实际再乘相机范围确定的场景尺度
   means_lr_final: 0.0000016      # 位置学习率指数衰减目标值，也乘场景尺度
@@ -81,7 +81,7 @@ train:
   refine_start: 500              # 增密策略的起始步参数
   refine_stop: 28500             # 增密策略的停止步参数
   refine_every: 100              # 增密／重定位间隔
-  max_gaussians: 3000000         # 仅 MCMC 的前景数量上限；Default 不提供硬上限
+  max_gaussians: 3000000         # MCMC／ADC 的前景数量上限；Default 不提供硬上限
   eval_steps: [3000, 7000, 15000]        # 完成这些更新次数后评估；不隐式追加末步；[] 关闭
   save_steps: [3000, 7000, 15000] # 仅在这些步数保存检查点与前景 PLY；不隐式追加末步；[] 关闭
   log_every: 100                 # 日志间隔；首步和本次结束时也记录

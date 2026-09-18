@@ -94,7 +94,19 @@ class TrainConfig:
     refine_start: int = 500
     refine_stop: int = 15000
     refine_every: int = 100
-    max_gaussians: int = 1000000  # MCMC only; DefaultStrategy has no hard cap.
+    max_gaussians: int = 1000000  # MCMC and ADC; DefaultStrategy has no hard cap.
+    # ADC only (train.strategy=adc), defaults from 3dgrut's GSStrategy.
+    clone_grad_threshold: float = 2e-4
+    split_grad_threshold: float = 2e-4
+    relative_size_threshold: float = 0.01  # Larger than this * scene scale: split, else clone.
+    prune_opacity: float = 0.005
+    reset_every: int = 3000
+    reset_opacity: float = 0.01
+    distance_weighted_grad: bool = True  # Weight the densify gradient by camera distance.
+    # ADC screen-size branch, following gsplat's DefaultStrategy; 0 disables it.
+    grow_scale2d: float = 0.05
+    prune_scale2d: float = 0.15
+    refine_scale2d_stop_iter: int = 0
     eval_steps: list[int] = field(default_factory=lambda: [7000, 30000])
     save_steps: list[int] = field(default_factory=lambda: [7000, 30000])  # .pt + foreground PLY
     log_every: int = 100
@@ -177,10 +189,23 @@ class Config:
             ):
                 raise ValueError(f"train.{name} must be a list of steps in 1..train.steps")
             setattr(t, name, sorted(set(schedule)))
-        if t.strategy not in ("default", "mcmc"):
-            raise ValueError("strategy must be default or mcmc")
-        if t.eval3d and t.strategy != "mcmc":
-            raise ValueError("Eval3D requires MCMC; upstream DefaultStrategy is incompatible")
+        if t.strategy not in ("default", "mcmc", "adc"):
+            raise ValueError("strategy must be default, mcmc or adc")
+        if t.eval3d and t.strategy == "default":
+            raise ValueError(
+                "Eval3D requires MCMC or ADC; upstream DefaultStrategy is incompatible"
+            )
+        if (
+            min(t.clone_grad_threshold, t.split_grad_threshold) <= 0
+            or not 0 < t.relative_size_threshold <= 1
+            or not 0 < t.prune_opacity < 1
+            or not 0 < t.reset_opacity < 1
+            or t.reset_every < 1
+            or not 0 < t.grow_scale2d <= 1
+            or not 0 < t.prune_scale2d <= 1
+            or t.refine_scale2d_stop_iter < 0
+        ):
+            raise ValueError("ADC thresholds must be positive and within (0, 1) where applicable")
         if min(t.steps, t.log_every, t.refine_every, t.max_gaussians) < 1:
             raise ValueError("steps, intervals and max_gaussians must be positive")
         if not 0 <= t.refine_start <= t.refine_stop:
