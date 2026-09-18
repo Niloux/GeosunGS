@@ -1,12 +1,12 @@
-# ADC 全量配置：列出当前 Config 的所有字段；当前取值为 G203 展厅 ADC 实验配置。
-# 与 mcmc.yaml 的唯一区别是增密策略：train.strategy: adc + train.eval3d: true。
+# ADC 全量配置：列出当前 Config 的所有字段；当前取值为 G203 展厅 ADC 训练配置。
 # ADC 是 3dgrut GSStrategy 的移植，用 3D 位置梯度做 clone／split，不依赖屏幕空间
 # 2D 均值梯度，因此可以和 Eval3D（3DGUT 3D 响应）一起使用；详见 docs/strategies.md。
 # 相对 3dgrut 额外两项：train.max_gaussians 硬上限（超限时只保留梯度最高的候选），
 # 以及 grow_scale2d／prune_scale2d／refine_scale2d_stop_iter 屏幕尺寸分支（默认关闭）。
 # 使用前修改 data.path 和 output；相对路径以本 YAML 所在目录为基准。
 # 示例：scripts/run.sh geosungs train --config configs/adc.yaml
-# 与 MCMC 对比时只改 train.strategy，其余字段保持一致才有可比性。
+# 改为针孔 2D 基线：train.strategy=default 且 train.eval3d=false。
+# LiDAR + PCA：init.source: lidar + init.pca: true。独立天空：sky.enabled: true。
 
 # 数据与切分
 data:
@@ -72,8 +72,8 @@ appearance:
 train:
   steps: 15000                   # 总训练更新次数
   seed: 42                       # 随机种子
-  strategy: adc                  # default / mcmc / adc；adc 可用 Eval3D，default 不可
-  eval3d: true                   # 启用上游 Eval3D 渲染路径；ADC 与 MCMC 均兼容
+  strategy: adc                  # default / adc；adc 可用 Eval3D，default 不可
+  eval3d: true                   # 启用上游 Eval3D 渲染路径；ADC 兼容，default 不可
   means_lr: 0.00016              # 初始位置学习率，实际再乘相机范围确定的场景尺度
   means_lr_final: 0.0000016      # 位置学习率指数衰减目标值，也乘场景尺度
   ssim_weight: 0.2               # 图像损失：(1-w)*L1 + w*(1-SSIM)
@@ -82,7 +82,7 @@ train:
   refine_start: 500              # ADC 首次增密前的最小步数（严格大于该步才触发）
   refine_stop: 14250             # ADC 停止增密的步数，取 steps 的 95%，末段只收敛结构
   refine_every: 100              # ADC 增密／剪枝间隔；3dgrut 默认 300，这里与 3DGS 对齐
-  max_gaussians: 3000000         # MCMC／ADC 的前景数量上限；ADC 超限时只保留梯度最高的候选
+  max_gaussians: 3000000         # ADC 的前景数量上限；超限时只保留梯度最高的增密候选
   clone_grad_threshold: 0.0001   # ADC：3D 梯度范数达到该值且尺度小则复制
   split_grad_threshold: 0.0001   # ADC：3D 梯度范数达到该值且尺度大则分裂为 2 个
   relative_size_threshold: 0.005  # ADC：尺度 > 该值 × 场景尺度算「大」，只分裂不复制

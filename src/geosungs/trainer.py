@@ -34,16 +34,13 @@ def make_strategy(cfg, scale):
 
         strategy = GSStrategy(cfg, scene_scale=scale)
         return strategy, strategy.initialize_state()
-    from gsplat.strategy import DefaultStrategy, MCMCStrategy
+    from gsplat.strategy import DefaultStrategy
 
     kwargs = dict(
         refine_start_iter=cfg.refine_start,
         refine_stop_iter=cfg.refine_stop,
         refine_every=cfg.refine_every,
     )
-    if cfg.strategy == "mcmc":
-        strategy = MCMCStrategy(cap_max=cfg.max_gaussians, **kwargs)
-        return strategy, strategy.initialize_state()
     strategy = DefaultStrategy(**kwargs)
     return strategy, strategy.initialize_state(scene_scale=scale)
 
@@ -64,8 +61,8 @@ def validate_scene(scene, cfg):
             raise ValueError(
                 f"sky.radius must exceed foreground/camera extent {extent:.3f} in world units"
             )
-    if cfg.train.strategy in ("mcmc", "adc") and len(scene.points) > cfg.train.max_gaussians:
-        raise ValueError(f"Initial foreground points exceed {cfg.train.strategy} max_gaussians")
+    if cfg.train.strategy == "adc" and len(scene.points) > cfg.train.max_gaussians:
+        raise ValueError("Initial foreground points exceed ADC max_gaussians")
     for camera in scene.cameras.values():
         if cfg.evaluation.lpips and min(camera.width, camera.height) < 64:
             raise ValueError("LPIPS needs images >=64x64; set evaluation.lpips=false")
@@ -331,11 +328,8 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                     optimizer.step()
             if sky is not None:
                 clamp_sky_colors(sky)
-            # ADC and the upstream default strategy read gradients, so they must see them
-            # before zero_grad; MCMC only reads parameters. Order is otherwise unchanged.
-            if cfg.train.strategy == "mcmc":
-                kwargs = {"lr": lr}
-            elif cfg.train.strategy == "adc":
+            # ADC reads the position gradient, so it must see it before zero_grad.
+            if cfg.train.strategy == "adc":
                 kwargs = {"sensor_position": torch.inverse(sample["viewmat"])[..., :3, 3]}
             else:
                 kwargs = {"packed": False}

@@ -94,7 +94,7 @@ class TrainConfig:
     refine_start: int = 500
     refine_stop: int = 15000
     refine_every: int = 100
-    max_gaussians: int = 1000000  # MCMC and ADC; DefaultStrategy has no hard cap.
+    max_gaussians: int = 1000000  # ADC only; DefaultStrategy has no hard cap.
     # ADC only (train.strategy=adc), defaults from 3dgrut's GSStrategy.
     clone_grad_threshold: float = 2e-4
     split_grad_threshold: float = 2e-4
@@ -189,12 +189,10 @@ class Config:
             ):
                 raise ValueError(f"train.{name} must be a list of steps in 1..train.steps")
             setattr(t, name, sorted(set(schedule)))
-        if t.strategy not in ("default", "mcmc", "adc"):
-            raise ValueError("strategy must be default, mcmc or adc")
+        if t.strategy not in ("default", "adc"):
+            raise ValueError("strategy must be default or adc")
         if t.eval3d and t.strategy == "default":
-            raise ValueError(
-                "Eval3D requires MCMC or ADC; upstream DefaultStrategy is incompatible"
-            )
+            raise ValueError("Eval3D requires ADC; upstream DefaultStrategy is incompatible")
         if (
             min(t.clone_grad_threshold, t.split_grad_threshold) <= 0
             or not 0 < t.relative_size_threshold <= 1
