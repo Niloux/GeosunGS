@@ -17,6 +17,7 @@ dependencies = [
   "opencv-python-headless>=4.10",
   "lpips==0.1.4",
   "torchvision==0.22.1",
+  "tqdm>=4.67",
 ]
 
 [project.scripts]

@@ -45,6 +45,7 @@ dependencies = [
     { name = "scipy" },
     { name = "torch" },
     { name = "torchvision" },
+    { name = "tqdm" },
 ]
 
 [package.dev-dependencies]
@@ -65,6 +66,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.13" },
     { name = "torch", specifier = "==2.7.1", index = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu128" },
     { name = "torchvision", specifier = "==0.22.1" },
+    { name = "tqdm", specifier = ">=4.67" },
 ]
 
 [package.metadata.requires-dev]

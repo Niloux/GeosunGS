@@ -67,7 +67,8 @@ scripts/run.sh geosungs train --config configs/full.yaml \
 每次运行写入新目录，拒绝覆盖非空目录：
 
 - `config.yaml`、`environment.json`、`dataset.json`：有效配置、后端版本、相机和图像切分。
-- `train.jsonl`、`eval.jsonl`：训练日志与逐次评估汇总。
+- `runtime.log`：从启动开始记录阶段、耗时、训练摘要及错误堆栈，初始化失败也保留。
+- `train.jsonl`、`eval.jsonl`：结构化训练日志与逐次评估汇总。
 - `stats.csv`：训练、检查点大小／资源统计、各评估分支指标。
 - `eval/<step>/`：逐图 L1／PSNR／SSIM／LPIPS、对比图、误差图、前景深度／alpha 和文件清单；评估时 RGB 截断到 `[0,1]`。
 - `checkpoints/step_*.pt`：前景／天空 Gaussian、优化器、策略、随机数和采样器状态，步数表示已完成更新次数。
@@ -92,15 +93,20 @@ scripts/run.sh geosungs export \
 
 检查点包含 Python 状态，只加载可信来源文件。恢复要求输入数据未变化；当前不会对全部图像内容计算哈希。CUDA 并行归约不承诺跨硬件逐位一致。
 
-## 开发与验证
+## 开发约定
 
-```bash
-.venv/bin/ruff check src scripts
-scripts/run.sh python scripts/smoke.py
-```
+按 [AGENTS.md](AGENTS.md)，不自动新增或运行测试，也不以短训练代替测试。修改后以代码审阅和静态检查核对，交付时说明未进行运行验证。
 
-冒烟脚本生成 4 视角、80 个 SfM 点的合成 COLMAP 场景，分别执行针孔 Default 和鱼眼 MCMC 的短训练，触发结构更新、评估、PLY 导出，并对照连续运行与断点恢复的参数。它检查工程连通性，不证明真实场景的收敛、性能或重建质量。日常修改不默认增加单元测试，见 [AGENTS.md](AGENTS.md)。
-
-当前不含 viewer、多 GPU、LPIPS、数据预取／图像缓存或旧框架的自定义 CUDA 功能。下一阶段迁移计划见 [工程说明](docs/engineering.md)。
+当前不含 viewer、多 GPU 或旧框架的自定义 CUDA 功能。数据预取改动尚未完成运行验证，不能据此宣称训练已提速。后续工作见 [工程说明](docs/engineering.md)。
 
 评估与导出的完整配置及命令见 [评估、统计与导出](docs/evaluation_export.md)。所有指标统一使用 masks 有效区域（与相机有效视域取交集），不按是否启用天空拆分指标。
+
+终端交互运行时，初始化索引、PCA 分块和评估显示进度条；训练显示步数、速度、剩余时间、损失、高斯数量和当前分配显存。阶段开始／结束有日志，长阶段每 15 秒输出进行中提示。重定向输出时不显示动态进度条，仍输出阶段与定期训练摘要。可用 `tail -f runs/展厅/runtime.log` 查看日志。进度条 ETA 是基于已执行工作的估算，评估和保存会影响总耗时。
+
+为了保留初始化错误，训练启动时即创建输出目录及 runtime.log；若初始化失败，修正配置后使用新的输出目录，或自行整理失败目录后再重试。正在运行的进程不会自动加载代码修改。
+
+数据正确性由上游保证。启动时只建立 COLMAP／文件索引并准备初始化参数，不读取图像或掩码内容进行全量预检。图像尺寸一致性、掩码有效区域和天空标记由上游负责；训练／评估按需加载，实际计算遇到错误时直接报告。
+
+当前展厅配置使用 `data.workers: 4`、`data.prefetch: 8`；队列保持有界，不缓存整套图像。可以调回 2／4 或设 workers=0。进度条 `VRAM` 仅是 PyTorch 当前分配显存，不能代表 GPU 利用率。
+
+训练损失实现可通过 `train.ssim_backend` 选择：`separable` 将 11×11 高斯卷积分解为横向与纵向卷积，缓存常量窗口，并用定长掩码归约代替布尔索引压缩；`reference` 保留原训练损失路径。两者沿用 sigma=1.5、无 padding 的完整有效 11×11 窗口与相同损失权重，但浮点运算次序不同，不保证逐位一致。评估仍使用 reference。当前默认 separable，未执行运行／梯度对照或测速，不宣称具体提速幅度；需要回退时设置 `train.ssim_backend: reference`。

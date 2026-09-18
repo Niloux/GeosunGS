@@ -1,10 +1,12 @@
 """Masked photometric losses; SSIM includes only fully valid 11x11 windows."""
 
+from functools import lru_cache
+
 import torch
 import torch.nn.functional as F
 
 
-def photometric(pred, target, mask):
+def _reference_photometric(pred, target, mask):
     valid = mask[..., None].expand_as(pred)
     l1 = (pred - target).abs()[valid].mean()
     mse = (pred - target).square()[valid].mean()
@@ -31,3 +33,65 @@ def photometric(pred, target, mask):
         raise ValueError("Mask contains no fully valid 11x11 SSIM window")
     ssim = ssim_map[full.expand_as(ssim_map)].mean()
     return l1, ssim, -10 * torch.log10(mse.clamp_min(1e-12))
+
+
+@lru_cache(maxsize=16)
+def _separable_windows(device, dtype):
+    coords = torch.arange(11, device=device, dtype=dtype) - 5
+    kernel = torch.exp(-coords.square() / (2 * 1.5**2))
+    kernel /= kernel.sum()
+    return (
+        kernel.view(1, 1, 1, 11).expand(3, 1, 1, 11).contiguous(),
+        kernel.view(1, 1, 11, 1).expand(3, 1, 11, 1).contiguous(),
+    )
+
+
+def _masked_mean(values, valid, count):
+    # Fixed-size reductions avoid CUDA nonzero/index compaction and its host sync.
+    # where also prevents ignored nonfinite pixels from entering the sum.
+    return torch.where(valid, values, 0).sum() / count
+
+
+def photometric(pred, target, mask, backend="reference"):
+    if backend == "reference":
+        return _reference_photometric(pred, target, mask)
+    if backend != "separable":
+        raise ValueError(f"Unknown SSIM backend: {backend}")
+    if min(pred.shape[:2]) < 11:
+        raise ValueError("SSIM requires images at least 11x11")
+    valid = mask[..., None]
+    count = mask.sum() * pred.shape[-1]
+    delta = pred - target
+    l1 = _masked_mean(delta.abs(), valid, count)
+    mse = _masked_mean(delta.square(), valid, count)
+    x, y = [v.permute(2, 0, 1)[None] for v in (pred, target)]
+    horizontal, vertical = _separable_windows(x.device, x.dtype)
+
+    def blur(value):
+        return F.conv2d(F.conv2d(value, horizontal, groups=3), vertical, groups=3)
+
+    mx, my = blur(x), blur(y)
+    vx, vy, cov = (
+        blur(x.square()) - mx.square(),
+        blur(y.square()) - my.square(),
+        blur(x * y) - mx * my,
+    )
+    ssim_map = (
+        (2 * mx * my + 0.01**2)
+        * (2 * cov + 0.03**2)
+        / ((mx.square() + my.square() + 0.01**2) * (vx + vy + 0.03**2))
+    )
+    # A valid window contains no invalid pixels; pooling stays in valid padding mode.
+    invalid = (~mask)[None, None].to(dtype=x.dtype)
+    full = F.max_pool2d(F.max_pool2d(invalid, (1, 11), stride=1), (11, 1), stride=1) == 0
+    windows = full.sum()
+    if not windows:
+        raise ValueError("Mask contains no fully valid 11x11 SSIM window")
+    ssim = _masked_mean(ssim_map, full, windows * pred.shape[-1])
+    return l1, ssim, -10 * torch.log10(mse.clamp_min(1e-12))
+
+
+def masked_psnr(pred, target, mask):
+    """PSNR alone for logging, without constructing an unused SSIM graph."""
+    mse = _masked_mean((pred - target).square(), mask[..., None], mask.sum() * pred.shape[-1])
+    return -10 * torch.log10(mse.clamp_min(1e-12))

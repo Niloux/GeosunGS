@@ -19,7 +19,7 @@
 | `exporting.py` | SH0 标准 PLY、组件与局部选区导出 |
 | `cli.py` | train／inspect／doctor／evaluate／export |
 
-目前使用单图、单 GPU 全图训练，前景与天空固定统一为 SH 0 阶（仅可训练 DC 颜色）。图像按需解码，先建立正确性基线，后续再基于测量引入缓存、异步预取等性能优化。原始图像缺失、分辨率与 COLMAP 不一致、未知相机模型和空掩码会报错，不静默丢弃视图。
+目前使用单图、单 GPU 全图训练，前景与天空固定统一为 SH 0 阶（仅可训练 DC 颜色）。图像按需解码，先建立正确性基线，后续再基于测量引入缓存、异步预取等性能优化。保留文件定位和相机模型检查；尺寸一致性及掩码内容由上游负责，不做启动前全量数据检查，不静默丢弃视图。
 
 位置学习率乘相机中心范围得到的场景尺度；其余学习率使用常见 3DGS 基线值。每个 Gaussian 参数单独一个 Adam，供上游策略同步维护结构变化后的优化器状态。后处理增密在 optimizer.step 之后执行，与该版本上游示例一致。
 
@@ -30,8 +30,8 @@ MCMC 使用上游默认噪声和重定位机制；鱼眼配置增加 0.01 透明
 原始改动说明快照见 [legacy_customization_summary.md](legacy_customization_summary.md)。该文件内部链接指向旧工程，不代表新工程已实现。
 
 1. 验证真实 COLMAP 场景的针孔／鱼眼基线：有效视图、掩码、初始化范围、指标、耗时及输出模型。
-2. LiDAR PLY、KNN-PCA 初始化及独立天空已接入，保留 SfM 对照；CPU 数据／状态和 GPU 合成场景冒烟已通过，真实场景质量验证待完成，详见 [说明](lidar_sky.md)。
-3. 全局 PPISP 风格补偿／局部曝光与色度网格已接入，提供三种模式、分支指标和完整恢复，见 [使用说明](appearance.md)；原设计记录见 [曝光评估](exposure_design.md)。GPU 合成短训练已验证，真实场景收益待验证。
+2. LiDAR PLY、KNN-PCA 初始化及独立天空已接入，保留 SfM 对照；真实场景质量收益待确认，详见 [说明](lidar_sky.md)。
+3. 全局 PPISP 风格补偿／局部曝光与色度网格已接入，提供三种模式、分支指标和完整恢复，见 [使用说明](appearance.md)；原设计记录见 [曝光评估](exposure_design.md)。真实场景收益待确认。
 4. masks 有效区域指标（含 LPIPS）、评估图片／几何产物、统一统计、独立评估和 SH0 导出已接入，见 [说明](evaluation_export.md)。SuperSplat 局部几何消融导出按用户决定暂缓。
 5. 暂缓 SfM 轨迹／每图位姿优化、MRNF 和 LiDAR surfel 几何监督。
 6. viewer、批量场景和性能优化后续按需推进。
@@ -51,3 +51,5 @@ MCMC 使用上游默认噪声和重定位机制；鱼眼配置增加 0.01 透明
 `28e794ca` 的 `Utils.cpp` 有两处 `cudaEventCreate(event, flags)` 调用，CUDA 12.8 拒绝该签名。`scripts/patch_gsplat.py` 将它们改为 `cudaEventCreateWithFlags(event, flags)`；`scripts/run.sh` 在加载 gsplat 之前自动检查并应用。补丁验证 Git 提交和完整源文件 SHA256，重复运行不改写；升级上游必须重新审查。通过原子替换安装文件避免修改 uv 的硬链接缓存，原始上游仓库不变。运行环境记录补丁名称。
 
 这是固定上游提交加两处构建修复，不能描述为完全未修改的上游。完整通道编译仍是默认；可选 `GEOSUNGS_BUILD_PROFILE=rgb` 限定 3／4 通道并使用单独缓存，但训练验证采用默认完整模式。
+
+当前训练调度与 LFS 的源码对照、同步点和改造顺序见 [LFS 性能流程分析](lfs_performance_review.md)。该文为源码分析，未运行性能基准，所列改造不代表已经实现。

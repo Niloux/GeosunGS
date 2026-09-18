@@ -73,22 +73,4 @@ PLY 仍导出原始前景／天空 Gaussian，逐图补偿不烘焙进 PLY。现
 
 检查点版本 3 增加 appearance 子状态（版本 1），保存全局／网格权重、两个优化器与调度器、相机／图像映射和更新计数。按绝对 step 推导网格开启状态，并核对恢复计数；旧 v1/v2 无补偿检查点仍支持在 off 模式下恢复。恢复必须使用同一配置，仅输出目录可以改变。PLY 导出不依赖恢复补偿模型。
 
-## 验证范围
-
-2026-09-18 在 RTX 4090 上完成：
-
-- 组合模式：双相机、针孔 Default／鱼眼 UT + Eval3D + MCMC、LiDAR PCA＋天空、6 步训练和实际增密。网格 step 3 开始，分别从完成第 3 步和第 4 步的检查点恢复，权重、计数、几何及原始指标对照通过。产物 `runs/smoke-ufb990v0/`。
-- 仅全局：全图训练，无网格状态；针孔／鱼眼短训练与恢复通过。产物 `runs/smoke-shr4ynlj/`。
-- 默认 off：针孔／鱼眼基线回归通过，产物 `runs/smoke-bk8proa2/`。
-- 开启前后恢复的原始及补偿逐图指标通过数值对照；PLY DC 与原始 Gaussian 参数逐位相同。
-- 有针对性地验证训练图参数发生更新和零均值、网格未开启时不更新、留出图不受训练图曝光／网格篡改影响。旧数学模块与移植模块在一组非零参数 CPU 输入上的输出、输入和参数梯度逐位一致。
-
-使用已有冒烟入口复现，不新增单元测试套件：
-
-```bash
-scripts/run.sh python scripts/smoke.py --lidar-sky --appearance global_local
-scripts/run.sh python scripts/smoke.py --appearance global --all-train
-scripts/run.sh python scripts/smoke.py
-```
-
-这些是工程连通性和状态恢复检查，尚未完成真实场景质量／性能对比。第三方公式来源和许可见 [NOTICE](../licenses/NOTICE-exposure.md)。
+真实场景质量／性能收益需以实际运行结果判断，不自动执行测试。第三方公式来源和许可见 [NOTICE](../licenses/NOTICE-exposure.md)。

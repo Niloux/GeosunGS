@@ -6,6 +6,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
+from .progress import logger, progress, stage
+
 
 def read_lidar(path):
     from plyfile import PlyData
@@ -57,7 +59,8 @@ def surface_initialization(points, cfg):
     Degenerate/nonplanar neighborhoods retain isotropic scales and identity rotation.
     """
     n = len(points)
-    tree = cKDTree(points)
+    with stage(f"PCA 构建 KDTree（{n:,} 点）"):
+        tree = cKDTree(points)
     scales = np.empty((n, 3), np.float32)
     quats = np.zeros((n, 4), np.float32)
     quats[:, 0] = 1
@@ -67,7 +70,7 @@ def surface_initialization(points, cfg):
     }
     accepted = np.zeros(n, bool)
     eps = np.finfo(np.float32).eps
-    for start in range(0, n, cfg.chunk_size):
+    for start in progress(range(0, n, cfg.chunk_size), desc="LiDAR KNN-PCA", unit="块"):
         end = min(n, start + cfg.chunk_size)
         distances, indices = tree.query(points[start:end], k=min(cfg.neighbors, n), workers=-1)
         neighbors = points[indices].astype(np.float64)
@@ -105,5 +108,8 @@ def surface_initialization(points, cfg):
             (1 - curvature / cfg.curvature).clip(0, 1) if cfg.curvature else (curvature == 0)
         )
         priors["confidence"][start:end] = np.where(valid, score * curve_score, 0)
+    logger.info(
+        "PCA 完成 | 接受=%s / %s | 其余保留各向同性初始化", f"{int(accepted.sum()):,}", f"{n:,}"
+    )
     priors["accepted"] = accepted
     return scales, quats, priors

@@ -3,6 +3,7 @@
 import json
 import random
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -16,8 +17,10 @@ from .config import from_dict
 from .data import Scene
 from .evaluation import evaluate
 from .initialization import prepare_points
-from .losses import photometric
+from .input_pipeline import InputPipeline
+from .losses import masked_psnr, photometric
 from .model import initialize, make_optimizers
+from .progress import logger, progress, reporting, stage
 from .render import render_scene
 from .sky import clamp_sky_colors, make_sky
 from .stats import write_stats
@@ -41,7 +44,9 @@ def make_strategy(cfg, scale):
 def validate_scene(scene, cfg):
     if cfg.model.sh_degree != 0:
         raise ValueError("Training requires model.sh_degree=0")
-    prepare_points(scene, cfg)
+    with stage("读取初始化点云"):
+        prepare_points(scene, cfg)
+    logger.info("初始化来源=%s | 点数=%s", cfg.init.source, f"{len(scene.points):,}")
     if cfg.appearance.mode != "off":
         scene.appearance_mapping = build_mapping(scene, cfg)
     if cfg.sky.enabled:
@@ -52,7 +57,6 @@ def validate_scene(scene, cfg):
             raise ValueError(
                 f"sky.radius must exceed foreground/camera extent {extent:.3f} in world units"
             )
-    sky_pixels = 0
     if cfg.train.strategy == "mcmc" and len(scene.points) > cfg.train.max_gaussians:
         raise ValueError("Initial foreground points exceed MCMC max_gaussians")
     for camera in scene.cameras.values():
@@ -60,20 +64,27 @@ def validate_scene(scene, cfg):
             raise ValueError("LPIPS needs images >=64x64; set evaluation.lpips=false")
         if min(camera.width, camera.height) < 11:
             raise ValueError("Downsampled images must be at least 11x11 for SSIM")
-    # Validate masks/SSIM support on every view before creating a run.
-    for index in range(len(scene.records)):
-        sample = scene.load(index)
-        if cfg.sky.enabled and index in scene.train_ids:
-            sky_pixels += int(sample["sky_mask"].sum())
-        mask = sample["mask"][None, None].float()
-        if not (torch.nn.functional.avg_pool2d(mask, 11, stride=1) >= 1).any():
-            raise ValueError(f"No valid SSIM window: {sample['name']}")
-
-    if cfg.sky.enabled and sky_pixels == 0:
-        raise ValueError("No valid sky pixels in training views; check masks/FOV/split")
 
 
 def train(cfg, resume=None, stop_after=None):
+    output = Path(cfg.output)
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Output is not empty: {output}; choose a new output directory")
+    output.mkdir(parents=True, exist_ok=True)
+    with reporting(output / "runtime.log"):
+        logger.info("GeoSunGS | 数据=%s | 输出=%s", cfg.data.path, output)
+        logger.info(
+            "策略=%s | Eval3D=%s | SH=%s | 外观=%s | 天空=%s",
+            cfg.train.strategy,
+            cfg.train.eval3d,
+            cfg.model.sh_degree,
+            cfg.appearance.mode,
+            cfg.sky.enabled,
+        )
+        _train(cfg, resume, stop_after)
+
+
+def _train(cfg, resume=None, stop_after=None):
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is required; use geosungs inspect to validate data on CPU")
     device = torch.device("cuda:0")
@@ -83,9 +94,29 @@ def train(cfg, resume=None, stop_after=None):
     np.random.seed(cfg.train.seed)
     torch.manual_seed(cfg.train.seed)
     torch.cuda.manual_seed_all(cfg.train.seed)
-    scene = Scene(cfg.data)
-    validate_scene(scene, cfg)
-    saved = checkpoint.load(resume) if resume else None
+    logger.info(
+        "GPU=%s | 下采样=%s | 预取线程=%s | 队列=%s",
+        torch.cuda.get_device_name(device),
+        cfg.data.downsample,
+        cfg.data.workers,
+        cfg.data.prefetch,
+    )
+    with stage("读取 COLMAP、相机、图像和掩码索引"):
+        scene = Scene(cfg.data)
+    logger.info(
+        "数据就绪 | 相机=%s | 训练图=%s | %s评估图=%s | 分辨率=%s",
+        len(scene.cameras),
+        len(scene.train_ids),
+        scene.eval_split,
+        len(scene.eval_ids),
+        sorted({f"{c.width}x{c.height}" for c in scene.cameras.values()}),
+    )
+    with stage("准备初始化点云与训练配置"):
+        validate_scene(scene, cfg)
+    saved = None
+    if resume:
+        with stage(f"加载检查点 {resume}"):
+            saved = checkpoint.load(resume)
     if saved:
         old = from_dict(saved["config"]).to_dict()
         current = cfg.to_dict()
@@ -102,9 +133,6 @@ def train(cfg, resume=None, stop_after=None):
     if saved and saved.get("initialization") is not None:
         scene.initialization = dict(saved["initialization"])
     output = Path(cfg.output)
-    # Resume writes to a new run directory: interrupted logs and artifacts remain intact.
-    if output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Output is not empty: {output}; choose a new output directory")
     start = saved["step"] if saved else 0
     end = cfg.train.steps if stop_after is None else min(cfg.train.steps, stop_after)
     if end <= start:
@@ -131,18 +159,29 @@ def train(cfg, resume=None, stop_after=None):
             {k: nn.Parameter(v.to(device)) for k, v in saved["params"].items()}
         )
     else:
-        params, priors = initialize(scene.points, scene.colors, cfg.model, device, cfg.init)
+        with stage("创建前景 Gaussian 参数（KNN / PCA）"):
+            params, priors = initialize(scene.points, scene.colors, cfg.model, device, cfg.init)
         if priors is not None:
-            np.savez(output / "lidar_surface_priors.npz", **priors)
+            with stage("写入 LiDAR PCA 属性"):
+                np.savez(output / "lidar_surface_priors.npz", **priors)
             scene.initialization["pca_accepted"] = int(priors["accepted"].sum())
-    sky, sky_optimizers = make_sky(scene, cfg, device, state=saved.get("sky") if saved else None)
+    with stage("创建天空模型" if cfg.sky.enabled else "天空模型已关闭"):
+        sky, sky_optimizers = make_sky(
+            scene, cfg, device, state=saved.get("sky") if saved else None
+        )
     appearance = None
     if cfg.appearance.mode != "off":
-        appearance = Appearance(
-            scene, cfg, device, saved=saved.get("appearance") if saved else None, completed=start
-        )
+        with stage(f"创建曝光补偿模块 {cfg.appearance.mode}"):
+            appearance = Appearance(
+                scene,
+                cfg,
+                device,
+                saved=saved.get("appearance") if saved else None,
+                completed=start,
+            )
         (output / "appearance.json").write_text(json.dumps(appearance.mapping, indent=2))
     (output / "initialization.json").write_text(json.dumps(scene.initialization, indent=2))
+    logger.info("创建前景优化器和增密策略 | Gaussian=%s", f"{len(params['means']):,}")
     optimizers = make_optimizers(params, cfg.train, scene.scale)
     strategy, state = make_strategy(cfg.train, scene.scale)
     sampler = torch.Generator().manual_seed(cfg.train.seed)
@@ -157,13 +196,28 @@ def train(cfg, resume=None, stop_after=None):
             optimizer.load_state_dict(saved["sky_optimizers"][key])
         checkpoint.restore_rng(saved, sampler)
     strategy.check_sanity(params, optimizers)
+    logger.info(
+        "开始训练 | step=%s → %s | 评估间隔=%s | 保存间隔=%s",
+        start,
+        end,
+        cfg.train.eval_every,
+        cfg.train.save_every,
+    )
+    logger.info("训练 SSIM 实现=%s | 评估保持 reference", cfg.train.ssim_backend)
+    logger.info("首步将加载 CUDA 扩展；若缓存未命中，上游可能进行 JIT 编译")
     started = time.monotonic()
-    with (output / "train.jsonl").open("w") as log, (output / "eval.jsonl").open("w") as eval_log:
+    last_display = started
+    with (
+        (output / "train.jsonl").open("w") as log,
+        (output / "eval.jsonl").open("w") as eval_log,
+        InputPipeline(scene, sampler, end - start, cfg.data.workers, cfg.data.prefetch) as inputs,
+        progress(desc="训练", total=end, initial=start, unit="步") as bar,
+    ):
         for step in range(start, end):
             index = scene.train_ids[
                 torch.randint(len(scene.train_ids), (), generator=sampler).item()
             ]
-            sample = scene.load(index, device)
+            sample = inputs.load(index, device)
             degree = min(cfg.model.sh_degree, step // cfg.model.sh_interval)
             # Absolute-step schedule permits exact continuation without extending/re-scaling it.
             lr = (
@@ -172,18 +226,23 @@ def train(cfg, resume=None, stop_after=None):
                 * (cfg.train.means_lr_final / cfg.train.means_lr) ** (step / cfg.train.steps)
             )
             optimizers["means"].param_groups[0]["lr"] = lr
-            pixels, alpha, info = render_scene(params, sample, degree, cfg.train.eval3d, sky)
+            with stage("首次渲染 / 加载 CUDA 扩展") if step == start else nullcontext():
+                pixels, alpha, info = render_scene(params, sample, degree, cfg.train.eval3d, sky)
             strategy.step_pre_backward(params, optimizers, state, step, info)
             loss_pixels = pixels[0]
             global_reg = tv_loss = pixels.new_zeros(())
             if appearance is not None:
                 loss_pixels, _ = appearance.apply(loss_pixels, index, step)
                 global_reg, tv_loss = appearance.regularization(step)
-            l1, ssim, psnr = photometric(loss_pixels, sample["pixels"], sample["mask"])
+            l1, ssim, psnr = photometric(
+                loss_pixels, sample["pixels"], sample["mask"], backend=cfg.train.ssim_backend
+            )
             loss = (1 - cfg.train.ssim_weight) * l1 + cfg.train.ssim_weight * (1 - ssim)
             loss = loss + global_reg + tv_loss
-            loss = loss + cfg.train.opacity_reg * params["opacities"].sigmoid().mean()
-            loss = loss + cfg.train.scale_reg * params["scales"].exp().mean()
+            if cfg.train.opacity_reg:
+                loss = loss + cfg.train.opacity_reg * params["opacities"].sigmoid().mean()
+            if cfg.train.scale_reg:
+                loss = loss + cfg.train.scale_reg * params["scales"].exp().mean()
             sky_alpha = torch.zeros((), device=device)
             if sky is not None:
                 sky_valid = sample["sky_mask"]
@@ -207,6 +266,16 @@ def train(cfg, resume=None, stop_after=None):
             kwargs = {"lr": lr} if cfg.train.strategy == "mcmc" else {"packed": False}
             strategy.step_post_backward(params, optimizers, state, step, info, **kwargs)
             done = step + 1
+            now = time.monotonic()
+            if now - last_display >= 1 or done == start + 1 or done == end:
+                bar.set_postfix(
+                    loss=f"{loss.item():.4f}",
+                    G=f"{len(params['means']):,}",
+                    VRAM=f"{torch.cuda.memory_allocated() / 2**30:.2f}GiB",
+                    refresh=False,
+                )
+                last_display = now
+            bar.update(1)
             if done % cfg.train.log_every == 0 or done == end or done == 1:
                 row = {
                     "step": done,
@@ -220,7 +289,7 @@ def train(cfg, resume=None, stop_after=None):
                 }
                 if appearance is not None:
                     with torch.no_grad():
-                        _, _, raw_psnr = photometric(
+                        raw_psnr = masked_psnr(
                             pixels[0].detach().clamp(0, 1), sample["pixels"], sample["mask"]
                         )
                     row.update(
@@ -247,23 +316,32 @@ def train(cfg, resume=None, stop_after=None):
                 write_stats(output, "train", row)
                 log.write(json.dumps(row) + "\n")
                 log.flush()
-                print(json.dumps(row), flush=True)
+                logger.info(
+                    "训练 | %s/%s | loss=%.5f | PSNR=%.2f | Gaussian=%s | 已用=%.1fs",
+                    done,
+                    end,
+                    row["loss"],
+                    row["psnr"],
+                    f"{row['gaussians']:,}",
+                    row["seconds"],
+                )
             # Save before evaluation; a failed image export still leaves a resumable model.
             if done % cfg.train.save_every == 0 or done == end:
-                checkpoint.save(
-                    output / "checkpoints" / f"step_{done:06d}.pt",
-                    params=params,
-                    optimizers=optimizers,
-                    strategy_state=state,
-                    step=done,
-                    cfg=cfg,
-                    scene_scale=scene.scale,
-                    sampler=sampler,
-                    sky=sky,
-                    sky_optimizers=sky_optimizers,
-                    initialization=scene.initialization,
-                    appearance=appearance,
-                )
+                with stage(f"保存检查点 step={done}"):
+                    checkpoint.save(
+                        output / "checkpoints" / f"step_{done:06d}.pt",
+                        params=params,
+                        optimizers=optimizers,
+                        strategy_state=state,
+                        step=done,
+                        cfg=cfg,
+                        scene_scale=scene.scale,
+                        sampler=sampler,
+                        sky=sky,
+                        sky_optimizers=sky_optimizers,
+                        initialization=scene.initialization,
+                        appearance=appearance,
+                    )
                 saved_path = output / "checkpoints" / f"step_{done:06d}.pt"
                 write_stats(
                     output,
@@ -279,12 +357,18 @@ def train(cfg, resume=None, stop_after=None):
                     },
                 )
             if done % cfg.train.eval_every == 0 or done == end:
-                metrics = evaluate(params, scene, cfg, done, output, sky, appearance)
+                with stage(f"评估 step={done}，{scene.eval_split} 集 {len(scene.eval_ids)} 张图"):
+                    metrics = evaluate(params, scene, cfg, done, output, sky, appearance)
+                logger.info(
+                    "评估 | mask_valid | PSNR=%.3f | SSIM=%.4f", metrics["psnr"], metrics["ssim"]
+                )
                 eval_log.write(json.dumps(metrics) + "\n")
                 eval_log.flush()
-    export_params(params, output / "model.ply")
-    if sky is not None:
-        export_params(sky, output / "sky.ply")
+    with stage("导出 PLY"):
+        export_params(params, output / "model.ply")
+        if sky is not None:
+            export_params(sky, output / "sky.ply")
+    logger.info("训练完成 | step=%s | 输出=%s", end, output)
 
 
 def export_params(params, path):

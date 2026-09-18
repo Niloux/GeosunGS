@@ -11,6 +11,7 @@ import torch.nn.functional as F
 
 from .eval_artifacts import ArtifactWriter
 from .losses import photometric
+from .progress import logger, progress, stage
 from .render import render, render_scene
 from .stats import write_stats
 
@@ -49,12 +50,15 @@ def _evaluate_views(params, scene, cfg, step, directory, indices, split, sky, ap
     directory.mkdir(parents=True, exist_ok=True)
     rows = []
     degree = min(cfg.model.sh_degree, max(0, step - 1) // cfg.model.sh_interval)
-    perceptual = lpips_model(str(params["means"].device)) if cfg.evaluation.lpips else None
+    perceptual = None
+    if cfg.evaluation.lpips:
+        with stage("准备 LPIPS 网络和权重"):
+            perceptual = lpips_model(str(params["means"].device))
     metric_names = ("l1", "ssim", "psnr", "lpips") if perceptual else ("l1", "ssim", "psnr")
     writer = ArtifactWriter(cfg.evaluation.artifact_queue)
     started = time.monotonic()
     try:
-        for index in indices:
+        for index in progress(indices, desc=f"评估 {split}", unit="张"):
             sample = scene.load(index, params["means"].device)
             pixels, _, _ = render_scene(params, sample, degree, cfg.train.eval3d, sky)
             raw = pixels[0]
@@ -87,7 +91,8 @@ def _evaluate_views(params, scene, cfg, step, directory, indices, split, sky, ap
                     cfg.evaluation.depth_max,
                 )
     finally:
-        writer.close()
+        with stage("等待评估图片写入完成"):
+            writer.close()
     for row in rows:
         row["artifacts"] = writer.results.get(row["index"], {})
     summary = {
@@ -129,6 +134,7 @@ def _evaluate_views(params, scene, cfg, step, directory, indices, split, sky, ap
             indent=2,
         )
     )
+    logger.info("评估产物已保存 | %s", directory)
     return summary
 
 

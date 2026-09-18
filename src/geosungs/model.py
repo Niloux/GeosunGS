@@ -6,10 +6,12 @@ from scipy.spatial import cKDTree
 from torch import nn
 
 from .config import ModelConfig, TrainConfig
+from .progress import stage
 
 
 def initialize(points: np.ndarray, colors: np.ndarray, cfg: ModelConfig, device, init_cfg=None):
-    distances, _ = cKDTree(points).query(points, k=4, workers=-1)
+    with stage(f"计算初始 KNN 尺度（{len(points):,} 点）"):
+        distances, _ = cKDTree(points).query(points, k=4, workers=-1)
     scales = np.sqrt(np.mean(distances[:, 1:] ** 2, axis=1)).clip(1e-7)
     n = len(points)
     quats = torch.zeros(n, 4, device=device)

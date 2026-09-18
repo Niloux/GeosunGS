@@ -122,12 +122,16 @@ class Appearance:
 
     @torch.no_grad()
     def check_finite(self, gradients=False):
+        checks = []
         for p in self.parameters():
             value = p.grad if gradients else p
-            if value is not None and not torch.isfinite(value).all():
-                raise FloatingPointError(
-                    "Non-finite appearance " + ("gradient" if gradients else "parameter")
-                )
+            if value is not None:
+                checks.append(torch.isfinite(value).all())
+        # Aggregate on the GPU before one host decision, rather than synchronize per tensor.
+        if checks and not torch.stack(checks).all():
+            raise FloatingPointError(
+                "Non-finite appearance " + ("gradient" if gradients else "parameter")
+            )
 
     def step(self, step):
         if step != self.updates:

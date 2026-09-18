@@ -68,28 +68,4 @@ scripts/run.sh geosungs export --checkpoint /path/to/checkpoint.pt \
   --component sky --output /path/to/sky.ply
 ```
 
-## 验证
-
-```bash
-# 无需 CUDA 编译：数据、PCA、掩码、冻结几何与保存恢复检查
-scripts/run.sh python scripts/smoke.py --lidar-sky --cpu-only
-
-# CUDA 扩展编译完成后：针孔／鱼眼短训练、前景增密、天空梯度、评估、双 PLY、恢复对照
-scripts/run.sh python scripts/smoke.py --lidar-sky
-```
-
-CPU 冒烟使用彩色 ASCII／二进制 PLY、平面与退化点、空 SfM 点集、天空／有效区域掩码。GPU 和真实场景质量验证应单独报告，不能由这些 CPU 检查推断。
-
-### 2026-09-18 GPU 验证结果
-
-RTX 4090、PyTorch 2.7.1 cu128，gsplat 完整通道构建（含工程说明中的两处 CUDA event API 修复）已完成。
-
-- 无天空基线：针孔 Default 和鱼眼 UT + Eval3D + MCMC 均通过 6 步合成训练、结构更新、评估、PLY 和恢复对照；产物 `runs/smoke-yxzmhu2h/`。
-- LiDAR + PCA + 天空：两条路径均通过，前景点数分别从 96 增长至 288／105，天空始终为 128；天空几何保持不变，颜色确实更新。前景／天空 PLY 全部字段有限，点数与检查点一致；产物 `runs/smoke-1dzb7p7e/`。
-- 恢复检查比较采样／CUDA 随机状态、Gaussian 位置／尺度／透明度／SH、实际协方差及逐图指标。近球形 Gaussian 的旋转不唯一，Eval3D 重复完整训练也存在四元数差异，因此不对该原始参数作严格相等要求；几何和指标仍使用数值容差检查。
-
-这些是小型合成场景的工程验证，不代表真实数据上的质量收益、长时间收敛或性能结论。
-
-当前项目固定使用 SH 0 阶的配置，因此天空每步截断是每个高斯 RGB 的范围约束。启用天空的训练／恢复要求 `model.sh_degree: 0`，高阶天空会明确报错；历史高阶检查点仍可读取，但当前 SH0 导出明确拒绝高阶模型，不会自动丢弃高阶颜色。
-
-SH 0 阶专项验证：`runs/smoke-xoewnqbo/` 的针孔／鱼眼 LiDAR＋天空＋组合曝光短训练、开启前后恢复通过；前景和天空检查点的高阶参数均为空，两个 PLY 均不含高阶 SH 字段。
+当前项目固定使用 SH 0 阶。天空每步截断是每个高斯 RGB 的范围约束；历史高阶检查点仍可读取，但当前 SH0 导出明确拒绝高阶模型，不会自动丢弃高阶颜色。

@@ -9,6 +9,7 @@ import torch
 from PIL import Image
 
 from .config import DataConfig
+from .progress import logger, progress, stage
 
 
 @dataclass
@@ -90,35 +91,27 @@ class Scene:
         model = self.root / cfg.sparse
         if not model.is_dir():
             raise FileNotFoundError(f"COLMAP model directory missing: {model}")
-        reconstruction = pycolmap.Reconstruction(str(model))
+        with stage(f"读取 COLMAP 模型 {model}"):
+            reconstruction = pycolmap.Reconstruction(str(model))
         self.cameras = {
             key: camera_from_colmap(cam, cfg.downsample)
             for key, cam in reconstruction.cameras.items()
         }
         self.records = []
         self.sky_paths = {}
-        for img in sorted(reconstruction.images.values(), key=lambda x: x.name):
+        for img in progress(
+            sorted(reconstruction.images.values(), key=lambda x: x.name),
+            desc="索引图像与掩码",
+            unit="张",
+        ):
             path = self.root / cfg.images / img.name
             if not path.is_file():
                 raise FileNotFoundError(path)
-            cam = reconstruction.cameras[img.camera_id]
-            with Image.open(path) as image:
-                if image.size != (cam.width, cam.height):
-                    raise ValueError(
-                        f"{path}: image dimensions differ from COLMAP camera; "
-                        "provide original images, use data.downsample to resize"
-                    )
             mask = None
             if cfg.masks:
                 mask = resolve_mask_path(self.root / cfg.masks, img.name)
-                with Image.open(mask) as image:
-                    if image.size != (cam.width, cam.height):
-                        raise ValueError(f"Mask dimensions differ from image: {mask}")
             if cfg.sky_masks:
                 sky_path = resolve_mask_path(self.root / cfg.sky_masks, img.name)
-                with Image.open(sky_path) as image:
-                    if image.size != (cam.width, cam.height):
-                        raise ValueError(f"Sky mask dimensions differ from image: {sky_path}")
                 self.sky_paths[img.name] = sky_path
             view = np.eye(4, dtype=np.float32)
             view[:3] = img.cam_from_world().matrix()
@@ -143,15 +136,14 @@ class Scene:
         self.center = centers.mean(0).astype(np.float32)
         self.camera_centers = centers
         self.scale = max(float(np.linalg.norm(centers - centers.mean(0), axis=1).max()), 1e-3)
-        self.masks = {key: fov_mask(cam, cfg.fisheye_fov) for key, cam in self.cameras.items()}
+        with stage(f"计算相机有效视域（鱼眼 FOV={cfg.fisheye_fov}°）"):
+            self.masks = {key: fov_mask(cam, cfg.fisheye_fov) for key, cam in self.cameras.items()}
+        logger.info("图像索引完成 | 共 %s 张", len(self.records))
 
-    def load(self, index: int, device="cpu") -> dict:
-        name, camera_id, path, mask_path, view = self.records[index]
+    def load_masks(self, index: int, *, include_sky=True):
+        """Read only resized masks, sharing exactly the training validity rules."""
+        name, camera_id, _, mask_path, _ = self.records[index]
         cam = self.cameras[camera_id]
-        with Image.open(path) as image:
-            pixels = np.array(
-                image.convert("RGB").resize((cam.width, cam.height), Image.Resampling.LANCZOS)
-            )
         valid = self.masks[camera_id].copy()
         if mask_path:
             with Image.open(mask_path) as image:
@@ -164,7 +156,7 @@ class Scene:
         if not valid.any():
             raise ValueError(f"No valid pixels: {name}")
         sky = None
-        if name in self.sky_paths:
+        if include_sky and name in self.sky_paths:
             with Image.open(self.sky_paths[name]) as image:
                 sky = (
                     np.array(
@@ -173,13 +165,27 @@ class Scene:
                     > 0
                 )
             sky &= valid
+        return valid, sky
+
+    def load(self, index: int, device="cpu", compact=False) -> dict:
+        name, camera_id, path, _, view = self.records[index]
+        cam = self.cameras[camera_id]
+        with Image.open(path) as image:
+            pixels = np.array(
+                image.convert("RGB").resize((cam.width, cam.height), Image.Resampling.LANCZOS)
+            )
+        valid, sky = self.load_masks(index)
         return {
             "sky_mask": None if sky is None else torch.tensor(sky, device=device),
             "name": name,
             "camera": cam,
             "viewmat": torch.tensor(view, device=device)[None],
             "K": torch.tensor(cam.K, device=device)[None],
-            "pixels": torch.tensor(pixels, device=device, dtype=torch.float32) / 255,
+            "pixels": (
+                torch.from_numpy(pixels)
+                if compact
+                else torch.tensor(pixels, device=device, dtype=torch.float32) / 255
+            ),
             "mask": torch.tensor(valid, device=device),
         }
 

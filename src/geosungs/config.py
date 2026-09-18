@@ -17,6 +17,8 @@ class DataConfig:
     downsample: int = 1
     test_every: int = 8  # 0: all-view training, evaluation is explicitly train-split.
     fisheye_fov: float = 160.0
+    workers: int = 2  # CPU decode threads; 0 keeps synchronous loading.
+    prefetch: int = 4  # Bounded number of queued images.
 
 
 @dataclass
@@ -81,6 +83,7 @@ class TrainConfig:
     means_lr: float = 1.6e-4
     means_lr_final: float = 1.6e-6
     ssim_weight: float = 0.2
+    ssim_backend: str = "separable"  # reference / separable; same 11x11 Gaussian window.
     opacity_reg: float = 0.0
     scale_reg: float = 0.0
     refine_start: int = 500
@@ -141,6 +144,8 @@ class Config:
             raise ValueError("output is required")
         if self.data.downsample < 1 or self.data.test_every < 0 or self.data.test_every == 1:
             raise ValueError("downsample >= 1; test_every must be 0 or >= 2")
+        if self.data.workers < 0 or self.data.prefetch < 1:
+            raise ValueError("data.workers must be >=0; data.prefetch must be >=1")
         if not 0 < self.data.fisheye_fov <= 180:
             raise ValueError("fisheye_fov must be in (0, 180]")
         if not 0 <= self.model.sh_degree <= 3 or self.model.sh_interval < 1:
@@ -161,6 +166,8 @@ class Config:
             raise ValueError("steps, intervals and max_gaussians must be positive")
         if not 0 <= t.refine_start <= t.refine_stop:
             raise ValueError("require 0 <= refine_start <= refine_stop")
+        if t.ssim_backend not in ("reference", "separable"):
+            raise ValueError("train.ssim_backend must be reference or separable")
         if not 0 <= t.ssim_weight <= 1 or min(t.opacity_reg, t.scale_reg) < 0:
             raise ValueError("invalid loss weights")
         if min(t.means_lr, t.means_lr_final) <= 0 or t.seed < 0:
