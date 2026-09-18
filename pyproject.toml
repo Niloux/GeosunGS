@@ -1,0 +1,53 @@
+[project]
+name = "geosungs"
+version = "0.1.0"
+description = "Modular single-GPU 3D Gaussian Splatting training with gsplat"
+readme = "README.md"
+authors = [{ name = "Niloux3d", email = "15072763003@163.com" }]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "torch==2.7.1",
+  "gsplat",
+  "numpy>=1.26,<3",
+  "scipy>=1.13",
+  "plyfile>=1.1",
+  "Pillow>=10",
+  "pycolmap>=3.12,<4",
+  "PyYAML>=6",
+  "opencv-python-headless>=4.10",
+  "lpips==0.1.4",
+  "torchvision==0.22.1",
+]
+
+[project.scripts]
+geosungs = "geosungs.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.12.14,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["ruff>=0.12"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+gsplat = { git = "https://github.com/nerfstudio-project/gsplat.git", rev = "28e794ca44a4c25ffc39175370c5ee7b38bfcc36" }
+
+[tool.uv.extra-build-variables]
+gsplat = { BUILD_NO_CUDA = "1" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pypi-mirror"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

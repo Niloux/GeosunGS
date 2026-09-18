@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Local training inputs and artifacts
+/data/
+/runs/
+/.cache/
+.pytest_cache/
+.ruff_cache/
+
+# Local example configurations; full.yaml is the maintained training config
+/configs/baseline.yaml
+/configs/fisheye.yaml
+/configs/exposure.yaml
+/configs/lidar_sky.yaml

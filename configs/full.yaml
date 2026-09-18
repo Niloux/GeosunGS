@@ -1,0 +1,93 @@
+# 全量配置：列出当前 Config 的所有字段；当前取值为 G203 展厅训练配置。
+# “全量”指字段完整；已启用 LiDAR PCA、MCMC Eval3D、组合曝光补偿及全训练集评估。
+# 使用前修改 data.path 和 output；相对路径以本 YAML 所在目录为基准。
+# 示例：scripts/run.sh geosungs train --config configs/full.yaml
+# 鱼眼常用组合：train.strategy: mcmc + train.eval3d: true。
+# LiDAR + PCA：init.source: lidar + init.pca: true。
+# 独立天空：sky.enabled: true + data.sky_masks: sky_masks。
+# 组合曝光补偿：appearance.mode: global_local。
+
+# 数据与切分
+data:
+  path: /mnt/d/Data/G203展厅v2/colmap_v2 # 数据集根目录；在其他机器运行时修改
+  images: images                 # 相对 data.path 的图像目录
+  sparse: sparse/0               # 相对 data.path 的 COLMAP 模型目录
+  sky_masks: null                # 天空掩码目录；开启天空时必填，非零表示天空
+  masks: masks                   # 有效区域掩码目录，例如 masks；非零表示有效
+                               # 掩码沿用图像相对路径，扩展名换成 .png 或原文件名追加 .png（如 .JPG.png）
+                               # 评估区域 = masks 与相机有效视域交集，不额外扣除天空
+  downsample: 2                  # 固定下采样倍率，整数 >= 1
+  test_every: 0                  # 0：全部图训练并评估；>= 2：每 N 张留出一张验证
+  fisheye_fov: 160.0             # 鱼眼有效全视场角，单位度，范围 (0, 180]
+
+# 前景 Gaussian 模型
+model:
+  sh_degree: 0                   # 项目固定 0 阶，仅训练 DC；天空和导出也使用 0 阶
+  sh_interval: 1000              # 保留的 SH 阶数递增间隔；固定 0 阶时无作用
+  initial_opacity: 0.1           # 前景初始透明度参数值，范围 (0, 1)
+
+# 初始化：LiDAR 必须与 COLMAP 使用同一坐标系和单位
+init:
+  source: lidar                  # sfm / lidar
+  lidar_path: lidar.ply          # 相对 data.path，或绝对路径；source=lidar 时使用
+  pca: true                      # LiDAR KNN-PCA 初始化；仅 source=lidar 可开启
+  neighbors: 24                  # PCA 邻居数，至少 4
+  normal_scale: 0.25             # PCA 表面法向尺度相对 KNN 基础尺度的倍率
+  planarity: 0.30                # PCA 平面性接受阈值，范围 [0, 1]
+  curvature: 0.10                # PCA 曲率接受阈值，范围 [0, 1]
+  scale: 1.0                     # 初始 Gaussian 尺度倍率，不改变点云坐标
+  chunk_size: 65536              # PCA 邻域查询的分块点数
+
+# 天空：固定半球几何，只优化颜色，不参与前景增密／剪枝
+sky:
+  enabled: false                 # 开启时必须设置 data.sky_masks
+  points: 100000                 # 天空 Gaussian 数量，不计入 train.max_gaussians
+  radius: 10000.0                # 世界坐标单位；须大于初始前景／相机范围
+  up_axis: "+z"                  # 世界向上轴：+x / -x / +y / -y / +z / -z
+  initial_opacity: 0.7           # 固定的天空初始透明度参数值，范围 (0, 1)
+  sh0_lr: 0.0025                 # 天空 DC 学习率；每步 RGB 截断至 [1/255, 1]
+  shN_lr: 0.000125               # 兼容字段；固定 SH 0 阶时没有高阶参数，不生效
+  alpha_weight: 0.1              # 天空掩码内前景 alpha 惩罚的权重
+
+# 曝光／颜色补偿
+appearance:
+  mode: "global_local"           # off / global / global_local；off 建议保留引号
+  lr: 0.002                      # 全局曝光、色度和相机暗角参数学习率
+  grid_lr: 0.002                 # 局部曝光／色度网格学习率
+  grid_shape: [16, 16, 8]        # 网格分辨率：[宽, 高, 亮度引导维度]，每项 >= 2
+  grid_start: 1000               # 从零开始计步；首次网格更新对应日志 step=1001
+  warmup: 500                    # 外观学习率预热步数
+  tv_weight: 10.0                # 局部网格 TV 正则权重
+  camera_groups: {}              # 空映射：按 COLMAP camera_id 分组
+                             # 自定义须覆盖所有相机，例如 {"1": left, "2": right}
+  eval_train_views: 8            # 有验证集且开启补偿时，额外评估的固定训练图数量上限
+                             # test_every=0 时评估全部训练图，不受此项限制
+
+# 训练与增密：Default 和 MCMC 的具体增密规则由当前锁定的 gsplat 实现
+train:
+  steps: 30000                   # 总训练更新次数
+  seed: 42                       # 随机种子
+  strategy: mcmc                 # default / mcmc；Eval3D 要求 mcmc
+  eval3d: true                   # 启用上游 Eval3D 渲染路径；不能搭配 default
+  means_lr: 0.00016              # 初始位置学习率，实际再乘相机范围确定的场景尺度
+  means_lr_final: 0.0000016      # 位置学习率指数衰减目标值，也乘场景尺度
+  ssim_weight: 0.2               # 图像损失：(1-w)*L1 + w*(1-SSIM)
+  opacity_reg: 0.0               # 前景 opacity 正则权重；现有鱼眼 MCMC 示例使用 0.01
+  scale_reg: 0.0                 # 前景尺度正则权重；现有鱼眼 MCMC 示例使用 0.01
+  refine_start: 500              # 增密策略的起始步参数
+  refine_stop: 28500             # 增密策略的停止步参数
+  refine_every: 200              # 增密／重定位间隔
+  max_gaussians: 3000000         # 仅 MCMC 的前景数量上限；Default 不提供硬上限
+  eval_every: 7000               # 评估间隔；本次训练结束时也评估
+  save_every: 7000               # 检查点间隔；本次训练结束时也保存
+  log_every: 100                 # 日志间隔；首步和本次结束时也记录
+
+# 评估：raw 和所有外观补偿分支均使用 mask_valid 区域
+evaluation:
+  lpips: true                    # AlexNet LPIPS；图像至少 64x64，首次可能下载权重
+  artifacts: true                # 输出拼图、分支图、误差图、前景深度／alpha 和 NPZ
+  artifact_queue: 2              # 后台 CPU 写图待处理任务上限，至少 1
+  depth_max: 100.0               # 深度灰度图显示上限（世界单位），不截断 NPZ 原始深度
+
+# 输出目录相对本 YAML；拒绝覆盖非空运行目录，恢复训练也需使用新目录
+output: ../runs/展厅
