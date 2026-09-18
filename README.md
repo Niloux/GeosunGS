@@ -17,7 +17,7 @@ scripts/run.sh geosungs doctor
 
 ## 数据与训练
 
-完整配置模板见 [configs/mcmc.yaml](configs/mcmc.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅 MCMC 训练配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。其他场景使用前修改数据和输出路径。
+完整配置模板见 [configs/mcmc.yaml](configs/mcmc.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅 MCMC 训练配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。同一份字段的 ADC 实验配置见 [configs/adc.yaml](configs/adc.yaml)。其他场景使用前修改数据和输出路径。
 
 ```text
 scene/
@@ -44,11 +44,15 @@ scripts/run.sh geosungs train --config configs/mcmc.yaml \
 # 原始鱼眼：UT + Eval3D + MCMC；160° 有效 FOV
 scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
+
+# 同一套鱼眼设置改用 ADC 增密（3dgrut GSStrategy 移植，Eval3D 兼容）
+scripts/run.sh geosungs train --config configs/adc.yaml \
+  --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/adc-run
 ```
 
 可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.use_test_split=true` 且 `data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。设置 `data.use_test_split=false, data.test_every=8` 则全部图训练、每 8 张取一张评估。`train.eval_steps: [3000, 7000]` 精确指定评估步数，不自动追加结束步；`[]` 关闭训练中的评估。`train.save_steps: [3000, 7000, 30000]` 指定检查点保存步数，同样不自动追加结束步；每个保存步数同时导出同状态的前景 PLY 到 `ply/step_<步数>.ply`。这是简单图像级切分，不是时间段或 rig 级切分。
 
-`DefaultStrategy` 没有硬数量上限；`train.max_gaussians` 仅用于 MCMC。上游的 [3DGUT 文档](https://github.com/nerfstudio-project/gsplat/blob/28e794ca44a4c25ffc39175370c5ee7b38bfcc36/docs/3dgut.md)说明完整 3DGUT 使用 MCMC，训练入口也提示 Default 与 Eval3D 不兼容。框架只禁止 `eval3d=true + strategy=default`；不将该限制泛化为所有鱼眼投影。
+`train.strategy` 提供 `default`、`mcmc`、`adc` 三种增密策略。`default` 用屏幕空间 2D 均值梯度增密，与上游一样不能配 `eval3d: true`；`adc` 是 3dgrut `GSStrategy` 的移植，用 3D 位置梯度做 clone／split／剪枝与不透明度重置，因此可用于 Eval3D（3DGUT 3D 响应）路径。`default` 没有硬数量上限，`train.max_gaussians` 同时约束 MCMC 与 ADC（ADC 超限时只保留梯度最高的增密候选）。ADC 另有可选的屏幕尺寸分支 `grow_scale2d` / `prune_scale2d` / `refine_scale2d_stop_iter`，按 UT 投影半径处理鱼眼边缘 footprint。框架只禁止 `eval3d=true + strategy=default`，不把该限制泛化为所有鱼眼投影；三种策略的信号来源、量纲差异和控制项见 [增密策略](docs/strategies.md)。
 
 ## 曝光与颜色补偿
 

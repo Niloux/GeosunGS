@@ -1,6 +1,6 @@
 # 曝光和颜色补偿
 
-已移植旧工程的组合模型，提供 `off`、`global`、`global_local` 三种互斥模式，默认 off。CUDA float32 训练固定使用局部融合实现，没有引入外部 PPISP 包或可训练 CRF/controller。可以配合 SfM、LiDAR、天空、Default 或 MCMC 使用。
+已移植旧工程的组合模型，提供 `off`、`global`、`global_local` 三种互斥模式，默认 off。CUDA float32 训练固定使用局部融合实现，没有引入外部 PPISP 包或可训练 CRF/controller。可以配合 SfM、LiDAR、天空、Default、MCMC 或 ADC 使用。
 
 ## 补偿链
 

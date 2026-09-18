@@ -12,6 +12,7 @@
 | `render.py` | gsplat 原生参数与渲染接口适配 |
 | `losses.py` | 掩码 L1／SSIM／PSNR |
 | `trainer.py` | 步数、学习率、优化器、增密回调和运行产物 |
+| `strategy.py` | ADC 增密／剪枝（3dgrut `GSStrategy` 移植），兼容 Eval3D |
 | `evaluation.py` | 原始／补偿指标、训练／验证对比图 |
 | `appearance.py`、`_exposure_math.py` | PPISP 风格全局补偿、局部曝光／色度网格、状态管理 |
 | `checkpoint.py` | 版本化原子保存与完整训练状态 |
@@ -23,7 +24,7 @@
 
 位置学习率乘相机中心范围得到的场景尺度；其余学习率使用常见 3DGS 基线值。每个 Gaussian 参数单独一个 Adam，供上游策略同步维护结构变化后的优化器状态。后处理增密在 optimizer.step 之后执行，与该版本上游示例一致。
 
-MCMC 使用上游默认噪声和重定位机制；鱼眼配置增加 0.01 透明度／尺度正则。它们是工程起点，未经真实场景质量对比。第一阶段没有复刻旧工程的 MRNF 或 3DGEER 修改。
+MCMC 使用上游默认噪声和重定位机制；鱼眼配置增加 0.01 透明度／尺度正则。它们是工程起点，未经真实场景质量对比。ADC 是 3dgrut `GSStrategy` 的移植，用于在 Eval3D（3DGUT 3D 响应）路径上做经典 clone／split／剪枝与不透明度重置，见 [增密策略](strategies.md)；三种策略的差异、量纲提醒和未移植部分都记录在该文。第一阶段没有复刻旧工程的 MRNF 或 3DGEER 修改。
 
 ## 旧工程迁移路线
 
@@ -33,8 +34,9 @@ MCMC 使用上游默认噪声和重定位机制；鱼眼配置增加 0.01 透明
 2. LiDAR PLY、KNN-PCA 初始化及独立天空已接入，保留 SfM 对照；真实场景质量收益待确认，详见 [说明](lidar_sky.md)。
 3. 全局 PPISP 风格补偿／局部曝光与色度网格已接入，提供三种模式、分支指标和完整恢复，见 [使用说明](appearance.md)；原设计记录见 [曝光评估](exposure_design.md)。真实场景收益待确认。
 4. masks 有效区域指标（含 LPIPS）、评估图片／几何产物、统一统计、独立评估和 SH0 导出已接入，见 [说明](evaluation_export.md)。SuperSplat 局部几何消融导出按用户决定暂缓。
-5. 暂缓 SfM 轨迹／每图位姿优化、MRNF 和 LiDAR surfel 几何监督。
-6. viewer、批量场景和性能优化后续按需推进。
+5. Eval3D 路径可用的 ADC 增密策略已接入（`train.strategy: adc`）及实验配置 `configs/adc.yaml`，见 [增密策略](strategies.md)；真实场景与 MCMC 的质量对比待确认。
+6. 暂缓 SfM 轨迹／每图位姿优化、MRNF 和 LiDAR surfel 几何监督。
+7. viewer、批量场景和性能优化后续按需推进。
 
 用户已明确取消按帧编号区间筛选及训练中切换下采样倍率，不再移植。现有固定 `data.downsample` 保留。历史改动说明快照保持原样，不作为当前待办清单。
 
