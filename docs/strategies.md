@@ -1,11 +1,10 @@
-# 增密策略：default、MCMC 与 ADC
+# 增密策略：default 与 ADC
 
-`train.strategy` 三选一。它们决定「什么时候复制／分裂／剪枝 Gaussian」，与损失、外观补偿、天空和导出无关。
+`train.strategy` 二选一。它决定「什么时候复制／分裂／剪枝 Gaussian」，与损失、外观补偿、天空和导出无关。鱼眼 Eval3D 训练使用 `adc`（`configs/adc.yaml`）；`default` 只作为针孔 2D 响应基线。
 
 | 策略 | 增密信号 | 与 Eval3D（3DGUT 3D 响应） | 数量上限 | 实现位置 |
 | --- | --- | --- | --- | --- |
 | `default` | 屏幕空间 2D 均值梯度 `info["means2d"].grad` | **不兼容** | 无硬上限 | 上游 gsplat `DefaultStrategy` |
-| `mcmc` | 不透明度采样重定位 + 位置噪声 | 兼容 | `train.max_gaussians` | 上游 gsplat `MCMCStrategy` |
 | `adc` | 3D 位置梯度 `params["means"].grad`（可选屏幕尺寸分支） | 兼容 | `train.max_gaussians` | 本项目 `strategy.py`（3dgrut `GSStrategy` 移植） |
 
 ## 为什么 default 不能配 Eval3D
@@ -16,9 +15,9 @@
 2. Eval3D 渲染路径调用的是 `rasterize_to_pixels_eval3d(means=..., quats=..., scales=..., ...)`，签名里没有 `means2d`；响应按世界空间射线计算。`meta["means2d"]` 只是 UT 投影出来供分块求交使用，渲染损失不流经它，backward 之后该梯度为空。
 3. `absgrad` 在 Eval3D 下被上游显式关闭（`if absgrad and not with_eval3d`）。
 
-因此 `train.eval3d: true` 只接受 `mcmc` 或 `adc`（`config.py` 校验）。
+因此 `train.eval3d: true` 只接受 `adc`（`config.py` 校验）。
 
-UT 投影与 Eval3D 是两件事：`with_ut=True, with_eval3d=False`（UT 处理畸变、响应仍在 2D 像平面）时 `means2d` 梯度存在，`default` 机制上可跑；这条路径与 Eval3D 的差别是像平面边缘的线性化近似。本项目的三种组合都通过 `train.eval3d` 与相机模型决定，不要互相泛化。
+UT 投影与 Eval3D 是两件事：`with_ut=True, with_eval3d=False`（UT 处理畸变、响应仍在 2D 像平面）时 `means2d` 梯度存在，`default` 机制上可跑；这条路径与 Eval3D 的差别是像平面边缘的线性化近似。响应路径由 `train.eval3d` 与相机模型共同决定，不要把某条路径的限制泛化到其他路径。
 
 ## ADC 的实现
 
@@ -45,7 +44,7 @@ UT 投影与 Eval3D 是两件事：`with_ut=True, with_eval3d=False`（UT 处理
 
 ## 使用与调参
 
-配置见 `configs/adc.yaml`（其余字段与 `configs/mcmc.yaml` 保持一致，便于对比）：
+配置见 `configs/adc.yaml`：
 
 ```bash
 scripts/run.sh geosungs train --config configs/adc.yaml \
@@ -53,7 +52,7 @@ scripts/run.sh geosungs train --config configs/adc.yaml \
 ```
 
 - `train.clone_grad_threshold` / `split_grad_threshold` 的默认值取自 3dgrut，但那里的量纲是「3D 梯度范数 × 相机距离」，与 `default` 策略的屏幕空间阈值**不可互换**，换数据集或换 `distance_weighted_grad` 时必须重新标定。
-- ADC 的增减由 `train.max_gaussians` 约束（与 MCMC 同一个字段）。增密期间仍请关注显存、单步耗时和 `ply/step_*.ply` 的体积；`relative_size_threshold`、`prune_opacity`、`prune_scale2d` 和 `reset_every` 是主要的结构约束手段。
+- ADC 的增减由 `train.max_gaussians` 约束。增密期间仍请关注显存、单步耗时和 `ply/step_*.ply` 的体积；`relative_size_threshold`、`prune_opacity`、`prune_scale2d` 和 `reset_every` 是主要的结构约束手段。
 - 屏幕尺寸分支在 `configs/adc.yaml` 里默认关闭（`refine_scale2d_stop_iter: 0`），这样第一轮 ADC 结果与 3dgrut 原版可比。要单独看它对鱼眼边缘的作用，加 `--set train.refine_scale2d_stop_iter=15000`（或写进配置）再跑一轮。上游 gsplat 也把它默认关着：这一支来自官方 3DGS 代码里实际未生效的屏幕尺寸剪枝，`grow_scale2d` / `prune_scale2d` 的取值要按自己的分辨率验证，别直接照搬。
 - 每次增密／剪枝会写一行 `ADC | step=... | 复制／分裂／剪枝／Gaussian` 日志，触及 `max_gaussians` 时再多一行 `ADC 数量上限 | ...`，两者都可与 `stats.csv` 的 `gaussians` 列对照。
 - 梯度缓冲存在 `strategy_state` 里，随检查点保存与恢复。续训换成另一种策略时，检查点里不适用的状态会被忽略并打印警告，因此可以跑通，但那不是同一条训练轨迹，不能当作同一实验的延续。

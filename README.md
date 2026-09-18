@@ -17,7 +17,7 @@ scripts/run.sh geosungs doctor
 
 ## 数据与训练
 
-完整配置模板见 [configs/mcmc.yaml](configs/mcmc.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅 MCMC 训练配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。同一份字段的 ADC 实验配置见 [configs/adc.yaml](configs/adc.yaml)。其他场景使用前修改数据和输出路径。
+完整配置模板见 [configs/adc.yaml](configs/adc.yaml)，包含当前所有配置字段及中文注释，目前是 G203 展厅 ADC 训练配置（LiDAR PCA、Eval3D、组合曝光补偿、训练集抽样评估）。其他场景使用前修改数据和输出路径。
 
 ```text
 scene/
@@ -26,45 +26,41 @@ scene/
   masks/                  # 可选；对应 images 相对路径，扩展名换成 .png 或原文件名追加 .png（如 .JPG.png）
 ```
 
-支持 `PINHOLE`、`SIMPLE_PINHOLE`、`SIMPLE_RADIAL`、`RADIAL`、`OPENCV`、`OPENCV_FISHEYE`。未知相机模型会报错。保留世界坐标，不自动归一化或去畸变；默认使用 SfM 点及颜色初始化，KNN 距离初始化尺度；另支持 LiDAR PLY／KNN-PCA 初始化与独立天空，见 [使用说明](docs/lidar_sky.md) 和 [配置](configs/mcmc.yaml)。`data.downsample` 在加载时同步缩放图像、内参与掩码。
+支持 `PINHOLE`、`SIMPLE_PINHOLE`、`SIMPLE_RADIAL`、`RADIAL`、`OPENCV`、`OPENCV_FISHEYE`。未知相机模型会报错。保留世界坐标，不自动归一化或去畸变；默认使用 SfM 点及颜色初始化，KNN 距离初始化尺度；另支持 LiDAR PLY／KNN-PCA 初始化与独立天空，见 [使用说明](docs/lidar_sky.md) 和 [配置](configs/adc.yaml)。`data.downsample` 在加载时同步缩放图像、内参与掩码。
 
 配置中的 `data.path`、`output` 相对于 **YAML 所在目录** 解析；命令行覆盖也遵循此规则。建议 CLI 使用绝对路径。`data.images/sparse/masks` 相对于数据目录。
 
 ```bash
 # 检查相机、图像、掩码及切分，不需要 GPU
-scripts/run.sh geosungs inspect --config configs/mcmc.yaml \
+scripts/run.sh geosungs inspect --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene
 
-# 针孔 SfM 基线：覆盖模板中的 LiDAR、Eval3D 和外观选项
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+# 原始鱼眼：UT + Eval3D + ADC（3dgrut GSStrategy 移植）；160° 有效 FOV
+scripts/run.sh geosungs train --config configs/adc.yaml \
+  --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
+
+# 针孔 SfM 基线：覆盖模板中的 LiDAR、Eval3D、外观和 ADC 选项
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/run \
   --set train.strategy=default --set train.eval3d=false \
   --set init.source=sfm --set init.pca=false --set sky.enabled=false --set appearance.mode=off
-
-# 原始鱼眼：UT + Eval3D + MCMC；160° 有效 FOV
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
-  --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
-
-# 同一套鱼眼设置改用 ADC 增密（3dgrut GSStrategy 移植，Eval3D 兼容）
-scripts/run.sh geosungs train --config configs/adc.yaml \
-  --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/adc-run
 ```
 
 可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.use_test_split=true` 且 `data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。设置 `data.use_test_split=false, data.test_every=8` 则全部图训练、每 8 张取一张评估。`train.eval_steps: [3000, 7000]` 精确指定评估步数，不自动追加结束步；`[]` 关闭训练中的评估。`train.save_steps: [3000, 7000, 30000]` 指定检查点保存步数，同样不自动追加结束步；每个保存步数同时导出同状态的前景 PLY 到 `ply/step_<步数>.ply`。这是简单图像级切分，不是时间段或 rig 级切分。
 
-`train.strategy` 提供 `default`、`mcmc`、`adc` 三种增密策略。`default` 用屏幕空间 2D 均值梯度增密，与上游一样不能配 `eval3d: true`；`adc` 是 3dgrut `GSStrategy` 的移植，用 3D 位置梯度做 clone／split／剪枝与不透明度重置，因此可用于 Eval3D（3DGUT 3D 响应）路径。`default` 没有硬数量上限，`train.max_gaussians` 同时约束 MCMC 与 ADC（ADC 超限时只保留梯度最高的增密候选）。ADC 另有可选的屏幕尺寸分支 `grow_scale2d` / `prune_scale2d` / `refine_scale2d_stop_iter`，按 UT 投影半径处理鱼眼边缘 footprint。框架只禁止 `eval3d=true + strategy=default`，不把该限制泛化为所有鱼眼投影；三种策略的信号来源、量纲差异和控制项见 [增密策略](docs/strategies.md)。
+`train.strategy` 提供 `default` 与 `adc`。`default` 用屏幕空间 2D 均值梯度增密，与上游一样不能配 `eval3d: true`；`adc` 是 3dgrut `GSStrategy` 的移植，用 3D 位置梯度做 clone／split／剪枝与不透明度重置，因此可用于 Eval3D（3DGUT 3D 响应）路径，是当前鱼眼训练使用的方式。`default` 没有硬数量上限，`train.max_gaussians` 约束 ADC（超限时只保留梯度最高的增密候选）。ADC 另有可选的屏幕尺寸分支 `grow_scale2d` / `prune_scale2d` / `refine_scale2d_stop_iter`，按 UT 投影半径处理鱼眼边缘 footprint。框架只禁止 `eval3d=true + strategy=default`，不把该限制泛化为所有鱼眼投影；两种策略的信号来源、量纲差异和控制项见 [增密策略](docs/strategies.md)。
 
 ## 曝光与颜色补偿
 
 提供 `appearance.mode=off/global/global_local`，默认关闭。全局补偿含每图曝光／色度和相机共享渐晕，局部模式增加延迟开启的 9 通道网格。可在任何现有配置中开启，与 LiDAR 和天空兼容：
 
 ```bash
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set appearance.mode=global_local --set output=/absolute/path/to/exposure-run
 ```
 
-示例见 [mcmc.yaml](configs/mcmc.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。CUDA float32 训练固定使用局部融合实现（现有 PyTorch 附带的 Triton＋Inductor，首次使用 JIT 编译）。PLY 保留原始 Gaussian 颜色。
+示例见 [adc.yaml](configs/adc.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。CUDA float32 训练固定使用局部融合实现（现有 PyTorch 附带的 Triton＋Inductor，首次使用 JIT 编译）。PLY 保留原始 Gaussian 颜色。
 
 ## 产物与恢复
 
@@ -83,7 +79,7 @@ scripts/run.sh geosungs train --config configs/mcmc.yaml \
 
 ```bash
 # 短跑仍保留 30000 步的原始学习率计划
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/short \
   --stop-after 100
 
@@ -117,7 +113,7 @@ scripts/run.sh geosungs export \
 
 训练 SSIM 固定使用 separable：将 11×11 高斯卷积分解为横向与纵向卷积，缓存常量窗口，用定长掩码归约代替布尔索引压缩。保持 sigma=1.5、无 padding 的完整有效窗口与损失权重。评估单独使用 reference，维持指标计算口径。
 
-CUDA 多线程输入固定使用异步上传，`data.gpu_prefetch: 2` 控制就绪队列。后台通过固定内存和独立 CUDA 流提前上传 RGB／mask／相机张量，GPU 环形槽按尺寸复用；训练步结束后才允许覆盖正在使用的缓冲。额外内存与图像尺寸、gpu_prefetch+1 个槽成正比。`data.workers: 0` 保留无后台线程的同步加载；workers、prefetch、gpu_prefetch 允许在恢复时调整。详见 [输入流水线实施状态](docs/lfs_performance_review.md#输入流水线实施状态)。
+CUDA 多线程输入固定使用异步上传，`data.gpu_prefetch: 2` 控制就绪队列。后台通过固定内存和独立 CUDA 流提前上传 RGB／mask／相机张量，GPU 环形槽按尺寸复用；训练步结束后才允许覆盖正在使用的缓冲。额外内存与图像尺寸、gpu_prefetch+1 个槽成正比。`data.workers: 0` 保留无后台线程的同步加载；workers、prefetch、gpu_prefetch 允许在恢复时调整。详见 [输入流水线与 Adam 实施状态](docs/engineering.md#输入流水线与-adam-实施状态)。
 
 CUDA 非空参数固定使用 PyTorch fused Adam；CPU 和空 SHN 参数保留普通实现。保持优化器映射、增密顺序以及检查点中的矩、计数与学习率。旧配置／检查点里的 `data.async_upload`、`train.fused_adam`、`train.ssim_backend`、`appearance.local_backend` 兼容读取并提示忽略，不再提供切回旧训练实现的开关。用户反馈当前组合提速明显，尚无新的量化 profile；没有自动运行测试或训练。
 
@@ -126,7 +122,7 @@ CUDA 非空参数固定使用 PyTorch fused Adam；CPU 和空 SHN 参数保留�
 性能采集默认关闭，不启动额外训练，不修改训练配置或损失。只有明确传入 `--profile-steps` 时才启用：
 
 ```bash
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set output=../runs/展厅-profile \
   --profile-start 1100 --profile-steps 20
 ```

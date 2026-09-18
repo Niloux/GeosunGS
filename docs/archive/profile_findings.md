@@ -1,5 +1,7 @@
 # 展厅训练性能采集结论
 
+> 已归档（2026-09-18）：分析对象是当时 MCMC 配置的一次性能采集，该策略已移除且配置已变。保留原文仅供追溯，结论不代表当前训练路径。
+
 分析的是用户运行的 `runs/展厅-profile/profile/trace.json`，而非新增测试或训练。采集配置：2000×1500、约 106 万前景 Gaussian、SH0、鱼眼 Eval3D/MCMC、global_local、separable SSIM、fused Adam、异步输入。窗口为从零计数的更新 1100–1119，共 20 步。
 
 ## CUDA 实际执行耗时

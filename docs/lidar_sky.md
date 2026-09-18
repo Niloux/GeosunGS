@@ -31,7 +31,7 @@ LiDAR 支持 ASCII／二进制 PLY，要求 `vertex` 中存在有限的 `x/y/z` 
 
 天空是独立的 Fibonacci 半球 Gaussian 集合，中心放在输入相机中心的均值，`sky.up_axis` 指定世界上方向（`+x/-x/+y/-y/+z/-z`），半径使用原始世界单位。没有自动推断重力；默认 `+z`，需要与数据坐标约定一致。半径必须大于初始前景／相机相对球心的最大距离。
 
-天空的位置、尺度、旋转和透明度固定，仅优化 SH 颜色。它不参与 Default/MCMC/ADC 增密、重定位、剪枝或前景的透明度／尺度正则，也不计入 `train.max_gaussians`。前景和天空统一采用 `model.sh_degree: 0`，仅 DC 颜色参与优化，没有高阶 SH；0 阶下不执行阶数递增。
+天空的位置、尺度、旋转和透明度固定，仅优化 SH 颜色。它不参与 Default/ADC 增密、重定位、剪枝或前景的透明度／尺度正则，也不计入 `train.max_gaussians`。前景和天空统一采用 `model.sh_degree: 0`，仅 DC 颜色参与优化，没有高阶 SH；0 阶下不执行阶数递增。
 
 前景与天空分别通过同一相机模型渲染，再按下式合成：
 
@@ -46,16 +46,16 @@ RGB = foreground_RGB + (1 - foreground_alpha) × sky_RGB
 ## 使用
 
 ```bash
-scripts/run.sh geosungs inspect --config configs/mcmc.yaml \
+scripts/run.sh geosungs inspect --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene --set sky.enabled=true --set data.sky_masks=sky_masks
 
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set sky.enabled=true --set data.sky_masks=sky_masks \
   --set output=/absolute/path/to/new-run
 
 # 只使用 LiDAR，不启用天空
-scripts/run.sh geosungs train --config configs/mcmc.yaml \
+scripts/run.sh geosungs train --config configs/adc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set init.source=lidar --set init.pca=true --set sky.enabled=false \
   --set output=/absolute/path/to/new-run

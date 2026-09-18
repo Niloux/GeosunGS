@@ -1,6 +1,8 @@
 # 曝光与颜色补偿：代码评估和接入方案
 
-状态：本文记录移植前的梳理。组合模式现已接入；当前用法见 [appearance.md](appearance.md)，真实场景收益仍未验证。
+> 已归档（2026-09-18）：这是接入前的方案梳理，内容已实现。当前说明见 [曝光和颜色补偿](../appearance.md)。
+
+状态：本文记录移植前的梳理。组合模式现已接入；当前用法见 [appearance.md](../appearance.md)，真实场景收益仍未验证。
 
 依据旧 `/home/wuyou/3dgeer/examples/lib_exposure_correction.py`、`simple_trainer.py` 和 `docs/exposure_correction.md`。当前旧场景主要使用纯 PyTorch 组合模式；独立 PPISP 包、独立 Bilateral Grid 和 app_opt 是其他分支，不应同时叠加。
 
