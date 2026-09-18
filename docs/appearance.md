@@ -19,7 +19,7 @@
 
 ## 配置
 
-[全量配置](../configs/full.yaml)。也可以在任意现有 YAML 中增加：
+[全量配置](../configs/mcmc.yaml)。也可以在任意现有 YAML 中增加：
 
 ```yaml
 appearance:

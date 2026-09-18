@@ -46,16 +46,16 @@ RGB = foreground_RGB + (1 - foreground_alpha) × sky_RGB
 ## 使用
 
 ```bash
-scripts/run.sh geosungs inspect --config configs/full.yaml \
+scripts/run.sh geosungs inspect --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene --set sky.enabled=true --set data.sky_masks=sky_masks
 
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set sky.enabled=true --set data.sky_masks=sky_masks \
   --set output=/absolute/path/to/new-run
 
 # 只使用 LiDAR，不启用天空
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set init.source=lidar --set init.pca=true --set sky.enabled=false \
   --set output=/absolute/path/to/new-run

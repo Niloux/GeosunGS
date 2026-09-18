@@ -17,7 +17,7 @@ scripts/run.sh geosungs doctor
 
 ## 数据与训练
 
-完整配置模板见 [configs/full.yaml](configs/full.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。其他场景使用前修改数据和输出路径。
+完整配置模板见 [configs/mcmc.yaml](configs/mcmc.yaml)，包含当前所有配置字段及中文注释，目前保存的是 G203 展厅 MCMC 训练配置（LiDAR PCA、MCMC Eval3D、组合曝光补偿、训练集抽样评估）。其他场景使用前修改数据和输出路径。
 
 ```text
 scene/
@@ -26,23 +26,23 @@ scene/
   masks/                  # 可选；对应 images 相对路径，扩展名换成 .png 或原文件名追加 .png（如 .JPG.png）
 ```
 
-支持 `PINHOLE`、`SIMPLE_PINHOLE`、`SIMPLE_RADIAL`、`RADIAL`、`OPENCV`、`OPENCV_FISHEYE`。未知相机模型会报错。保留世界坐标，不自动归一化或去畸变；默认使用 SfM 点及颜色初始化，KNN 距离初始化尺度；另支持 LiDAR PLY／KNN-PCA 初始化与独立天空，见 [使用说明](docs/lidar_sky.md) 和 [配置](configs/full.yaml)。`data.downsample` 在加载时同步缩放图像、内参与掩码。
+支持 `PINHOLE`、`SIMPLE_PINHOLE`、`SIMPLE_RADIAL`、`RADIAL`、`OPENCV`、`OPENCV_FISHEYE`。未知相机模型会报错。保留世界坐标，不自动归一化或去畸变；默认使用 SfM 点及颜色初始化，KNN 距离初始化尺度；另支持 LiDAR PLY／KNN-PCA 初始化与独立天空，见 [使用说明](docs/lidar_sky.md) 和 [配置](configs/mcmc.yaml)。`data.downsample` 在加载时同步缩放图像、内参与掩码。
 
 配置中的 `data.path`、`output` 相对于 **YAML 所在目录** 解析；命令行覆盖也遵循此规则。建议 CLI 使用绝对路径。`data.images/sparse/masks` 相对于数据目录。
 
 ```bash
 # 检查相机、图像、掩码及切分，不需要 GPU
-scripts/run.sh geosungs inspect --config configs/full.yaml \
+scripts/run.sh geosungs inspect --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene
 
-# 针孔 SfM 基线：覆盖全量配置中的 LiDAR、Eval3D 和外观选项
-scripts/run.sh geosungs train --config configs/full.yaml \
+# 针孔 SfM 基线：覆盖模板中的 LiDAR、Eval3D 和外观选项
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/run \
   --set train.strategy=default --set train.eval3d=false \
   --set init.source=sfm --set init.pca=false --set sky.enabled=false --set appearance.mode=off
 
 # 原始鱼眼：UT + Eval3D + MCMC；160° 有效 FOV
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
 ```
 
@@ -55,12 +55,12 @@ scripts/run.sh geosungs train --config configs/full.yaml \
 提供 `appearance.mode=off/global/global_local`，默认关闭。全局补偿含每图曝光／色度和相机共享渐晕，局部模式增加延迟开启的 9 通道网格。可在任何现有配置中开启，与 LiDAR 和天空兼容：
 
 ```bash
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene \
   --set appearance.mode=global_local --set output=/absolute/path/to/exposure-run
 ```
 
-示例见 [full.yaml](configs/full.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。CUDA float32 训练固定使用局部融合实现（现有 PyTorch 附带的 Triton＋Inductor，首次使用 JIT 编译）。PLY 保留原始 Gaussian 颜色。
+示例见 [mcmc.yaml](configs/mcmc.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。CUDA float32 训练固定使用局部融合实现（现有 PyTorch 附带的 Triton＋Inductor，首次使用 JIT 编译）。PLY 保留原始 Gaussian 颜色。
 
 ## 产物与恢复
 
@@ -79,7 +79,7 @@ scripts/run.sh geosungs train --config configs/full.yaml \
 
 ```bash
 # 短跑仍保留 30000 步的原始学习率计划
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/short \
   --stop-after 100
 
@@ -122,7 +122,7 @@ CUDA 非空参数固定使用 PyTorch fused Adam；CPU 和空 SHN 参数保留�
 性能采集默认关闭，不启动额外训练，不修改训练配置或损失。只有明确传入 `--profile-steps` 时才启用：
 
 ```bash
-scripts/run.sh geosungs train --config configs/full.yaml \
+scripts/run.sh geosungs train --config configs/mcmc.yaml \
   --set output=../runs/展厅-profile \
   --profile-start 1100 --profile-steps 20
 ```
