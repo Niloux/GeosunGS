@@ -5,6 +5,7 @@ import warnings
 import torch
 
 from ._exposure_math import ExposureChromaGrid, PPISPExposure, photometric_scheduler
+from .optim import make_adam, restore_adam
 
 
 def build_mapping(scene, cfg):
@@ -51,16 +52,14 @@ class Appearance:
                 "One training image: zero-mean projection fixes global exposure/chroma to zero",
                 stacklevel=2,
             )
-        self.optimizers = {"global": self.global_model.create_optimizers()[0]}
+        self.optimizers = {"global": make_adam(self.global_model.parameters(), lr=self.cfg.lr)}
         self.schedulers = {
             "global": photometric_scheduler(
                 self.optimizers["global"], cfg.train.steps, self.cfg.warmup
             )
         }
         if self.grid is not None:
-            self.optimizers["grid"] = torch.optim.Adam(
-                self.grid.parameters(), lr=self.cfg.grid_lr, eps=1e-15
-            )
+            self.optimizers["grid"] = make_adam(self.grid.parameters(), lr=self.cfg.grid_lr)
             self.schedulers["grid"] = photometric_scheduler(
                 self.optimizers["grid"], cfg.train.steps - self.cfg.grid_start, self.cfg.warmup
             )
@@ -77,7 +76,7 @@ class Appearance:
             if self.grid is not None:
                 self.grid.load_state_dict(saved["grid"])
             for key, optimizer in self.optimizers.items():
-                optimizer.load_state_dict(saved["optimizers"][key])
+                restore_adam(optimizer, saved["optimizers"][key])
                 self.schedulers[key].load_state_dict(saved["schedulers"][key])
             self.updates, self.grid_updates = saved["updates"], saved["grid_updates"]
             expected_grid = max(0, completed - self.cfg.grid_start) if self.grid is not None else 0

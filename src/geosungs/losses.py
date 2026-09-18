@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 
 
-def _reference_photometric(pred, target, mask):
+def photometric(pred, target, mask):
     valid = mask[..., None].expand_as(pred)
     l1 = (pred - target).abs()[valid].mean()
     mse = (pred - target).square()[valid].mean()
@@ -52,11 +52,7 @@ def _masked_mean(values, valid, count):
     return torch.where(valid, values, 0).sum() / count
 
 
-def photometric(pred, target, mask, backend="reference"):
-    if backend == "reference":
-        return _reference_photometric(pred, target, mask)
-    if backend != "separable":
-        raise ValueError(f"Unknown SSIM backend: {backend}")
+def training_photometric(pred, target, mask):
     if min(pred.shape[:2]) < 11:
         raise ValueError("SSIM requires images at least 11x11")
     valid = mask[..., None]

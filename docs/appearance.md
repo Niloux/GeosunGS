@@ -1,6 +1,6 @@
 # 曝光和颜色补偿
 
-已移植旧工程的纯 PyTorch 组合模型，提供 `off`、`global`、`global_local` 三种互斥模式，默认 off。没有引入外部 PPISP 包、可训练 CRF/controller 或新的 CUDA 扩展。可以配合 SfM、LiDAR、天空、Default 或 MCMC 使用。
+已移植旧工程的组合模型，提供 `off`、`global`、`global_local` 三种互斥模式，默认 off。CUDA float32 训练固定使用局部融合实现，没有引入外部 PPISP 包或可训练 CRF/controller。可以配合 SfM、LiDAR、天空、Default 或 MCMC 使用。
 
 ## 补偿链
 
@@ -37,6 +37,9 @@ appearance:
 - `off`：不创建补偿模型，使用原有图像损失和导出。
 - `global`：仅全局曝光／色度／渐晕，不分配网格。
 - `global_local`：两级补偿。`grid_start` 使用零起始 step，因此 1000 对应日志中第 1001 次更新；若总步数不超过该值，网格整轮不更新。
+- CUDA float32 训练使用 Triton 三线性切片、32 份网格梯度累积后归约，以及 `torch.compile` 融合局部曝光／色度公式。保留亮度引导对 RGB 的梯度、border／align_corners 和边界处零插值梯度。CPU、其他 dtype 及无梯度评估保留 PyTorch 兼容路径。
+- 融合后端依赖现有 Linux CUDA PyTorch 环境附带的 Triton。首次局部网格前向和反向会 JIT 编译，届时有日志提示，尺寸变化也可能重新编译；无需重编 gsplat。`scripts/run.sh` 将 Triton／Inductor 缓存放在项目 `.cache/` 下。编译失败直接保留错误，不静默吞掉。
+- 新后端只改变计算实现，参数形状、全表 TV、全表 Adam 更新与投影保持原方式。分片原子累积和编译融合会改变浮点运算顺序，不保证逐位一致；用户反馈当前组合提速明显；未自动运行测试、数值对照或额外训练。
 - 全局和局部使用独立 Adam，线性 warmup 后指数衰减到基础 LR 的 1%；局部调度只在网格开启后推进。短训练自动缩短 warmup，与旧公式一致。
 - `grid_shape` 每个维度至少 2。float32 参数＋梯度＋两个 Adam 矩约 288 KiB/图（默认尺寸），不含渲染／插值中间量。
 - 为兼容 PyYAML，`mode: off`／`--set appearance.mode=off` 会正规化为关闭；写 `mode: "off"` 也可。
@@ -71,6 +74,6 @@ PLY 仍导出原始前景／天空 Gaussian，逐图补偿不烘焙进 PLY。现
 
 ## 检查点和恢复
 
-检查点版本 3 增加 appearance 子状态（版本 1），保存全局／网格权重、两个优化器与调度器、相机／图像映射和更新计数。按绝对 step 推导网格开启状态，并核对恢复计数；旧 v1/v2 无补偿检查点仍支持在 off 模式下恢复。恢复必须使用同一配置，仅输出目录可以改变。PLY 导出不依赖恢复补偿模型。
+检查点版本 3 增加 appearance 子状态（版本 1），保存全局／网格权重、两个优化器与调度器、相机／图像映射和更新计数。按绝对 step 推导网格开启状态，并核对恢复计数；旧 v1/v2 无补偿检查点仍支持在 off 模式下恢复。恢复必须使用同一数据和优化配置，输出目录、workers／prefetch／gpu_prefetch 输入调度参数可以改变；旧后端字段兼容读取并提示忽略，统一使用当前实现。局部后端不新增可训练参数或更改状态键。PLY 导出不依赖恢复补偿模型。
 
 真实场景质量／性能收益需以实际运行结果判断，不自动执行测试。第三方公式来源和许可见 [NOTICE](../licenses/NOTICE-exposure.md)。

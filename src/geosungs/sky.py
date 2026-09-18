@@ -7,6 +7,8 @@ import torch
 from scipy.spatial import cKDTree
 from torch import nn
 
+from .optim import make_adam
+
 SH_C0 = 0.28209479177387814
 SKY_COLOR_MIN = 1.0 / 255.0
 
@@ -59,7 +61,7 @@ def make_sky(scene, cfg, device, state=None):
     )
     clamp_sky_colors(params)
     optimizers = {
-        k: torch.optim.Adam([params[k]], lr=lr, eps=1e-15)
+        k: make_adam([params[k]], lr=lr)
         for k, lr in (("sh0", cfg.sky.sh0_lr), ("shN", cfg.sky.shN_lr))
         if params[k].numel()
     }

@@ -60,7 +60,7 @@ scripts/run.sh geosungs train --config configs/full.yaml \
   --set appearance.mode=global_local --set output=/absolute/path/to/exposure-run
 ```
 
-示例见 [full.yaml](configs/full.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。不新增 CUDA 依赖；PLY 保留原始 Gaussian 颜色。
+示例见 [full.yaml](configs/full.yaml)，相机分组、评估和恢复边界见 [使用说明](docs/appearance.md)。CUDA float32 训练固定使用局部融合实现（现有 PyTorch 附带的 Triton＋Inductor，首次使用 JIT 编译）。PLY 保留原始 Gaussian 颜色。
 
 ## 产物与恢复
 
@@ -97,7 +97,7 @@ scripts/run.sh geosungs export \
 
 按 [AGENTS.md](AGENTS.md)，不自动新增或运行测试，也不以短训练代替测试。修改后以代码审阅和静态检查核对，交付时说明未进行运行验证。
 
-当前不含 viewer、多 GPU 或旧框架的自定义 CUDA 功能。数据预取改动尚未完成运行验证，不能据此宣称训练已提速。后续工作见 [工程说明](docs/engineering.md)。
+当前不含 viewer、多 GPU 或旧框架的自定义 CUDA 功能。异步输入流水线尚未完成运行验证，不能据此宣称具体提速幅度。后续工作见 [工程说明](docs/engineering.md)。
 
 评估与导出的完整配置及命令见 [评估、统计与导出](docs/evaluation_export.md)。所有指标统一使用 masks 有效区域（与相机有效视域取交集），不按是否启用天空拆分指标。
 
@@ -109,4 +109,22 @@ scripts/run.sh geosungs export \
 
 当前展厅配置使用 `data.workers: 4`、`data.prefetch: 8`；队列保持有界，不缓存整套图像。可以调回 2／4 或设 workers=0。进度条 `VRAM` 仅是 PyTorch 当前分配显存，不能代表 GPU 利用率。
 
-训练损失实现可通过 `train.ssim_backend` 选择：`separable` 将 11×11 高斯卷积分解为横向与纵向卷积，缓存常量窗口，并用定长掩码归约代替布尔索引压缩；`reference` 保留原训练损失路径。两者沿用 sigma=1.5、无 padding 的完整有效 11×11 窗口与相同损失权重，但浮点运算次序不同，不保证逐位一致。评估仍使用 reference。当前默认 separable，未执行运行／梯度对照或测速，不宣称具体提速幅度；需要回退时设置 `train.ssim_backend: reference`。
+训练 SSIM 固定使用 separable：将 11×11 高斯卷积分解为横向与纵向卷积，缓存常量窗口，用定长掩码归约代替布尔索引压缩。保持 sigma=1.5、无 padding 的完整有效窗口与损失权重。评估单独使用 reference，维持指标计算口径。
+
+CUDA 多线程输入固定使用异步上传，`data.gpu_prefetch: 2` 控制就绪队列。后台通过固定内存和独立 CUDA 流提前上传 RGB／mask／相机张量，GPU 环形槽按尺寸复用；训练步结束后才允许覆盖正在使用的缓冲。额外内存与图像尺寸、gpu_prefetch+1 个槽成正比。`data.workers: 0` 保留无后台线程的同步加载；workers、prefetch、gpu_prefetch 允许在恢复时调整。详见 [输入流水线实施状态](docs/lfs_performance_review.md#输入流水线实施状态)。
+
+CUDA 非空参数固定使用 PyTorch fused Adam；CPU 和空 SHN 参数保留普通实现。保持优化器映射、增密顺序以及检查点中的矩、计数与学习率。旧配置／检查点里的 `data.async_upload`、`train.fused_adam`、`train.ssim_backend`、`appearance.local_backend` 兼容读取并提示忽略，不再提供切回旧训练实现的开关。用户反馈当前组合提速明显，尚无新的量化 profile；没有自动运行测试或训练。
+
+## 按需记录正常训练性能
+
+性能采集默认关闭，不启动额外训练，不修改训练配置或损失。只有明确传入 `--profile-steps` 时才启用：
+
+```bash
+scripts/run.sh geosungs train --config configs/full.yaml \
+  --set output=../runs/展厅-profile \
+  --profile-start 1100 --profile-steps 20
+```
+
+`profile-start` 为从零计数的绝对更新索引，示例记录日志 step 1101–1120（默认局部网格已在 step 1001 开启），之后继续正常训练。恢复运行时应选择恢复步之后的窗口。输出 `profile/trace.json`、`operators.txt` 和 `stages.json`，包含 input、render、appearance_forward、appearance_regularization、photometric、backward、appearance_update、gaussian_update、strategy。trace 可用 Perfetto 或 Chrome tracing 查看，重点观察 kernel 间隙、同步调用和热点算子。
+
+采集有额外开销，期间的步速不能作为最终性能结论。各阶段 CPU／device 时间不能直接相加当作墙钟时间；backward 汇总包含渲染、曝光与损失反向，进一步归因需看 trace 内的 kernel。后台输入线程的 CPU 事件可能不完整，主线程的 input 范围反映其等待，而不是完整解码成本。此入口尚未执行运行验证；不会自动开启或用于测试。

@@ -18,8 +18,10 @@ from .data import Scene
 from .evaluation import evaluate
 from .initialization import prepare_points
 from .input_pipeline import InputPipeline
-from .losses import masked_psnr, photometric
+from .losses import masked_psnr, training_photometric
 from .model import initialize, make_optimizers
+from .optim import restore_adam
+from .profiling import TrainingProfile
 from .progress import logger, progress, reporting, stage
 from .render import render_scene
 from .sky import clamp_sky_colors, make_sky
@@ -66,7 +68,9 @@ def validate_scene(scene, cfg):
             raise ValueError("Downsampled images must be at least 11x11 for SSIM")
 
 
-def train(cfg, resume=None, stop_after=None):
+def train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=0):
+    if profile_start < 0 or profile_steps < 0:
+        raise ValueError("profile-start and profile-steps must be nonnegative")
     output = Path(cfg.output)
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Output is not empty: {output}; choose a new output directory")
@@ -81,10 +85,10 @@ def train(cfg, resume=None, stop_after=None):
             cfg.appearance.mode,
             cfg.sky.enabled,
         )
-        _train(cfg, resume, stop_after)
+        _train(cfg, resume, stop_after, profile_start, profile_steps)
 
 
-def _train(cfg, resume=None, stop_after=None):
+def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=0):
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is required; use geosungs inspect to validate data on CPU")
     device = torch.device("cuda:0")
@@ -122,9 +126,13 @@ def _train(cfg, resume=None, stop_after=None):
         current = cfg.to_dict()
         old.pop("output")
         current.pop("output")
+        # Input scheduling does not alter image contents or the main sampler sequence.
+        for key in ("workers", "prefetch", "gpu_prefetch"):
+            old["data"].pop(key, None)
+            current["data"].pop(key, None)
         if old != current:
             raise ValueError(
-                "Resume requires identical data/model/train config; only output may change"
+                "Resume requires identical data/model/train config; only output and input scheduling may change"
             )
     if saved and (saved.get("appearance") is not None) != (cfg.appearance.mode != "off"):
         raise ValueError("Checkpoint appearance state does not match configured mode")
@@ -135,6 +143,10 @@ def _train(cfg, resume=None, stop_after=None):
     output = Path(cfg.output)
     start = saved["step"] if saved else 0
     end = cfg.train.steps if stop_after is None else min(cfg.train.steps, stop_after)
+    if profile_steps and not (
+        start <= profile_start < end and profile_start + profile_steps <= end
+    ):
+        raise ValueError("Profiling window must lie within this run's training steps")
     if end <= start:
         raise ValueError("stop_after/steps must exceed checkpoint step")
     output.mkdir(parents=True, exist_ok=True)
@@ -187,13 +199,13 @@ def _train(cfg, resume=None, stop_after=None):
     sampler = torch.Generator().manual_seed(cfg.train.seed)
     if saved:
         for key, optimizer in optimizers.items():
-            optimizer.load_state_dict(saved["optimizers"][key])
+            restore_adam(optimizer, saved["optimizers"][key])
         state = {
             k: v.to(device) if isinstance(v, torch.Tensor) else v
             for k, v in saved["strategy_state"].items()
         }
         for key, optimizer in sky_optimizers.items():
-            optimizer.load_state_dict(saved["sky_optimizers"][key])
+            restore_adam(optimizer, saved["sky_optimizers"][key])
         checkpoint.restore_rng(saved, sampler)
     strategy.check_sanity(params, optimizers)
     logger.info(
@@ -203,21 +215,35 @@ def _train(cfg, resume=None, stop_after=None):
         cfg.train.eval_every,
         cfg.train.save_every,
     )
-    logger.info("训练 SSIM 实现=%s | 评估保持 reference", cfg.train.ssim_backend)
+    logger.info("CUDA Adam 更新使用 fused 实现（空参数使用普通路径）")
+    logger.info("训练 SSIM 使用 separable | 评估保持 reference")
+    if cfg.appearance.mode == "global_local":
+        logger.info("局部曝光使用融合实现 | 无梯度评估使用 torch")
     logger.info("首步将加载 CUDA 扩展；若缓存未命中，上游可能进行 JIT 编译")
     started = time.monotonic()
     last_display = started
     with (
         (output / "train.jsonl").open("w") as log,
         (output / "eval.jsonl").open("w") as eval_log,
-        InputPipeline(scene, sampler, end - start, cfg.data.workers, cfg.data.prefetch) as inputs,
+        InputPipeline(
+            scene,
+            sampler,
+            end - start,
+            cfg.data.workers,
+            cfg.data.prefetch,
+            device=device,
+            gpu_prefetch=cfg.data.gpu_prefetch,
+        ) as inputs,
         progress(desc="训练", total=end, initial=start, unit="步") as bar,
+        TrainingProfile(output, profile_start, profile_steps) as profile,
     ):
         for step in range(start, end):
+            profile.begin_step(step)
             index = scene.train_ids[
                 torch.randint(len(scene.train_ids), (), generator=sampler).item()
             ]
-            sample = inputs.load(index, device)
+            with profile.region("input"):
+                sample = inputs.load(index, device)
             degree = min(cfg.model.sh_degree, step // cfg.model.sh_interval)
             # Absolute-step schedule permits exact continuation without extending/re-scaling it.
             lr = (
@@ -226,17 +252,21 @@ def _train(cfg, resume=None, stop_after=None):
                 * (cfg.train.means_lr_final / cfg.train.means_lr) ** (step / cfg.train.steps)
             )
             optimizers["means"].param_groups[0]["lr"] = lr
-            with stage("首次渲染 / 加载 CUDA 扩展") if step == start else nullcontext():
+            with (
+                profile.region("render"),
+                stage("首次渲染 / 加载 CUDA 扩展") if step == start else nullcontext(),
+            ):
                 pixels, alpha, info = render_scene(params, sample, degree, cfg.train.eval3d, sky)
             strategy.step_pre_backward(params, optimizers, state, step, info)
             loss_pixels = pixels[0]
             global_reg = tv_loss = pixels.new_zeros(())
             if appearance is not None:
-                loss_pixels, _ = appearance.apply(loss_pixels, index, step)
-                global_reg, tv_loss = appearance.regularization(step)
-            l1, ssim, psnr = photometric(
-                loss_pixels, sample["pixels"], sample["mask"], backend=cfg.train.ssim_backend
-            )
+                with profile.region("appearance_forward"):
+                    loss_pixels, _ = appearance.apply(loss_pixels, index, step)
+                with profile.region("appearance_regularization"):
+                    global_reg, tv_loss = appearance.regularization(step)
+            with profile.region("photometric"):
+                l1, ssim, psnr = training_photometric(loss_pixels, sample["pixels"], sample["mask"])
             loss = (1 - cfg.train.ssim_weight) * l1 + cfg.train.ssim_weight * (1 - ssim)
             loss = loss + global_reg + tv_loss
             if cfg.train.opacity_reg:
@@ -255,16 +285,20 @@ def _train(cfg, resume=None, stop_after=None):
                 if appearance is None
                 else {key: opt.param_groups[0]["lr"] for key, opt in appearance.optimizers.items()}
             )
-            loss.backward()
+            with profile.region("backward"):
+                loss.backward()
             if appearance is not None:
-                appearance.step(step)
-            for optimizer in (*optimizers.values(), *sky_optimizers.values()):
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
+                with profile.region("appearance_update"):
+                    appearance.step(step)
+            with profile.region("gaussian_update"):
+                for optimizer in (*optimizers.values(), *sky_optimizers.values()):
+                    optimizer.step()
+                    optimizer.zero_grad(set_to_none=True)
             if sky is not None:
                 clamp_sky_colors(sky)
             kwargs = {"lr": lr} if cfg.train.strategy == "mcmc" else {"packed": False}
-            strategy.step_post_backward(params, optimizers, state, step, info, **kwargs)
+            with profile.region("strategy"):
+                strategy.step_post_backward(params, optimizers, state, step, info, **kwargs)
             done = step + 1
             now = time.monotonic()
             if now - last_display >= 1 or done == start + 1 or done == end:
@@ -325,6 +359,9 @@ def _train(cfg, resume=None, stop_after=None):
                     f"{row['gaussians']:,}",
                     row["seconds"],
                 )
+            # Metrics above may still read the input: recycle only after they are enqueued.
+            inputs.release()
+            profile.end_step()
             # Save before evaluation; a failed image export still leaves a resumable model.
             if done % cfg.train.save_every == 0 or done == end:
                 with stage(f"保存检查点 step={done}"):

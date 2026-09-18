@@ -18,6 +18,7 @@ data:
                                # 评估区域 = masks 与相机有效视域交集，不额外扣除天空
   downsample: 2                  # 固定下采样倍率，整数 >= 1
   test_every: 0                  # 0：全部图训练并评估；>= 2：每 N 张留出一张验证
+  gpu_prefetch: 2                # GPU 就绪队列上限，额外一个槽用于当前训练图
   workers: 4                     # 后台图像解码线程数；0 关闭预取，恢复同步加载
   prefetch: 8                    # 预取队列图像数上限，避免整套数据常驻内存
   fisheye_fov: 160.0             # 鱼眼有效全视场角，单位度，范围 (0, 180]
@@ -73,7 +74,6 @@ train:
   eval3d: true                   # 启用上游 Eval3D 渲染路径；不能搭配 default
   means_lr: 0.00016              # 初始位置学习率，实际再乘相机范围确定的场景尺度
   means_lr_final: 0.0000016      # 位置学习率指数衰减目标值，也乘场景尺度
-  ssim_backend: separable        # 可分离高斯卷积；reference 保留原实现回退
   ssim_weight: 0.2               # 图像损失：(1-w)*L1 + w*(1-SSIM)
   opacity_reg: 0.0               # 前景 opacity 正则权重；现有鱼眼 MCMC 示例使用 0.01
   scale_reg: 0.0                 # 前景尺度正则权重；现有鱼眼 MCMC 示例使用 0.01

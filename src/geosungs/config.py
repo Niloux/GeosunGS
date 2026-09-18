@@ -1,5 +1,6 @@
 """Strict, serializable configuration. Relative paths use the YAML's directory."""
 
+import logging
 import math
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -19,6 +20,7 @@ class DataConfig:
     fisheye_fov: float = 160.0
     workers: int = 2  # CPU decode threads; 0 keeps synchronous loading.
     prefetch: int = 4  # Bounded number of queued images.
+    gpu_prefetch: int = 2  # GPU-ready queue; one additional slot for the active image.
 
 
 @dataclass
@@ -83,7 +85,6 @@ class TrainConfig:
     means_lr: float = 1.6e-4
     means_lr_final: float = 1.6e-6
     ssim_weight: float = 0.2
-    ssim_backend: str = "separable"  # reference / separable; same 11x11 Gaussian window.
     opacity_reg: float = 0.0
     scale_reg: float = 0.0
     refine_start: int = 500
@@ -144,6 +145,8 @@ class Config:
             raise ValueError("output is required")
         if self.data.downsample < 1 or self.data.test_every < 0 or self.data.test_every == 1:
             raise ValueError("downsample >= 1; test_every must be 0 or >= 2")
+        if self.data.gpu_prefetch < 1:
+            raise ValueError("data.gpu_prefetch must be >=1")
         if self.data.workers < 0 or self.data.prefetch < 1:
             raise ValueError("data.workers must be >=0; data.prefetch must be >=1")
         if not 0 < self.data.fisheye_fov <= 180:
@@ -166,8 +169,6 @@ class Config:
             raise ValueError("steps, intervals and max_gaussians must be positive")
         if not 0 <= t.refine_start <= t.refine_stop:
             raise ValueError("require 0 <= refine_start <= refine_stop")
-        if t.ssim_backend not in ("reference", "separable"):
-            raise ValueError("train.ssim_backend must be reference or separable")
         if not 0 <= t.ssim_weight <= 1 or min(t.opacity_reg, t.scale_reg) < 0:
             raise ValueError("invalid loss weights")
         if min(t.means_lr, t.means_lr_final) <= 0 or t.seed < 0:
@@ -234,6 +235,19 @@ def from_dict(raw: dict) -> Config:
         values = raw.get(name, {})
         if not isinstance(values, dict):
             raise ValueError(f"{name} must be a mapping")
+        # Retired implementation switches remain readable in old configs/checkpoints.
+        retired = {
+            "data": ("async_upload",),
+            "train": ("fused_adam", "ssim_backend"),
+            "appearance": ("local_backend",),
+        }
+        values = dict(values)
+        for key in retired.get(name, ()):
+            if key in values:
+                values.pop(key)
+                logging.getLogger(__name__).warning(
+                    "忽略已退役配置 %s.%s；使用当前固定优化实现", name, key
+                )
         # PyYAML's YAML 1.1 resolver treats an unquoted `off` as False.
         if name == "appearance" and values.get("mode") is False:
             values = {**values, "mode": "off"}

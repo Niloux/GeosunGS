@@ -6,6 +6,7 @@ from scipy.spatial import cKDTree
 from torch import nn
 
 from .config import ModelConfig, TrainConfig
+from .optim import make_adam
 from .progress import stage
 
 
@@ -51,4 +52,4 @@ def make_optimizers(params, cfg: TrainConfig, scene_scale: float):
         "sh0": 2.5e-3,
         "shN": 2.5e-3 / 20,
     }
-    return {k: torch.optim.Adam([v], lr=rates[k], eps=1e-15) for k, v in params.items()}
+    return {k: make_adam([v], lr=rates[k]) for k, v in params.items()}

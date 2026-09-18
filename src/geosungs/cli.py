@@ -14,6 +14,18 @@ def main():
         p.add_argument("--config", required=True)
         p.add_argument("--set", action="append", default=[], metavar="SECTION.KEY=VALUE")
         if command == "train":
+            p.add_argument(
+                "--profile-steps",
+                type=int,
+                default=0,
+                help="Record N normal training steps; 0 disables profiling",
+            )
+            p.add_argument(
+                "--profile-start",
+                type=int,
+                default=1100,
+                help="Absolute zero-based update index to start profiling",
+            )
             p.add_argument("--resume", help="Trusted checkpoint; choose a NEW output directory")
             p.add_argument(
                 "--stop-after", type=int, help="Stop at this absolute step; preserve LR schedule"
@@ -74,6 +86,12 @@ def main():
             else:
                 from .trainer import train
 
-                train(cfg, resume=args.resume, stop_after=args.stop_after)
+                train(
+                    cfg,
+                    resume=args.resume,
+                    stop_after=args.stop_after,
+                    profile_start=args.profile_start,
+                    profile_steps=args.profile_steps,
+                )
     except (ValueError, FileNotFoundError, FileExistsError, RuntimeError) as e:
         parser.exit(2, f"geosungs: {e}\n")

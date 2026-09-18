@@ -10,11 +10,9 @@
 # https://www.apache.org/licenses/LICENSE-2.0
 # Distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
 
-"""PyTorch PPISP exposure compensation with a local exposure/chroma grid.
+"""PPISP exposure compensation and a nine-channel local exposure/chroma grid."""
 
-The local path intentionally uses autograd/grid_sample, not fused-bilagrid's
-12-channel affine kernels. No external PPISP package or CUDA build is needed.
-"""
+import logging
 
 import torch
 import torch.nn.functional as F
@@ -38,11 +36,15 @@ class ColorCorrection(nn.Module):
             ),
         )
 
-    def forward(self, rgb: Tensor, params: Tensor) -> Tensor:
+    def forward(self, rgb: Tensor, params: Tensor, *, pointwise: bool = False) -> Tensor:
         params = torch.nan_to_num(params, nan=0.0, posinf=0.0, neginf=0.0)
-        offsets = torch.einsum(
-            "...ki,kij->...kj", params.reshape(*params.shape[:-1], 4, 2), self.pinv
-        )
+        paired = params.reshape(*params.shape[:-1], 4, 2)
+        if pointwise:
+            # Express the tiny 2x2 products as elementwise math for Inductor;
+            # einsum otherwise dispatches batched GEMMs for millions of pixels.
+            offsets = (paired.unsqueeze(-1) * self.pinv).sum(dim=-2)
+        else:
+            offsets = torch.einsum("...ki,kij->...kj", paired, self.pinv)
         bx, by = offsets[..., 0, :].unbind(-1)
         rx, ry = offsets[..., 1, :].unbind(-1)
         gx, gy = offsets[..., 2, :].unbind(-1)
@@ -68,7 +70,12 @@ class ColorCorrection(nn.Module):
         scale = lam[..., :1]
         lam = lam / torch.where(scale.abs() > 1e-20, scale, torch.ones_like(scale))
         rgb = F.relu(rgb)  # zero subgradient for nonpositive radiance
-        weighted = rgb[..., [2, 0, 1]] * lam
+        reordered = (
+            torch.stack((rgb[..., 2], rgb[..., 0], rgb[..., 1]), -1)
+            if pointwise
+            else rgb[..., [2, 0, 1]]
+        )
+        weighted = reordered * lam
         red = (weighted * tx).sum(-1)
         green = (weighted * ty).sum(-1)
         intensity_out = weighted.sum(-1)
@@ -153,6 +160,7 @@ class ExposureChromaGrid(nn.Module):
 
     def __init__(self, num_images: int, shape=(16, 16, 8)):
         super().__init__()
+        self._compiled_local = None
         width, height, guidance = shape
         self.grids = nn.Parameter(torch.zeros(num_images, 9, guidance, height, width))
         self.color_correction = ColorCorrection()
@@ -160,6 +168,20 @@ class ExposureChromaGrid(nn.Module):
 
     def forward(self, rgb: Tensor, image_ids: Tensor) -> Tensor:
         batch, height, width, _ = rgb.shape
+        fused = rgb.is_cuda and rgb.dtype == torch.float32 and torch.is_grad_enabled()
+        if fused:
+            from ._grid_slice import slice_grid
+
+            if self._compiled_local is None:
+                logging.getLogger(__name__).info(
+                    "启用局部曝光融合后端：首次前向／反向将 JIT 编译；尺寸变化可能触发重新编译"
+                )
+                self._compiled_local = torch.compile(self._apply_local, fullgraph=True)
+            y = torch.linspace(-1, 1, height, device=rgb.device, dtype=rgb.dtype)
+            x = torch.linspace(-1, 1, width, device=rgb.device, dtype=rgb.dtype)
+            z = (rgb * self.luma).sum(-1).clamp(0.0, 1.0) * 2 - 1
+            sampled = slice_grid(self.grids[image_ids.reshape(-1)], z, x, y)
+            return self._compiled_local(rgb, sampled)
         y, x = torch.meshgrid(
             torch.linspace(-1, 1, height, device=rgb.device, dtype=rgb.dtype),
             torch.linspace(-1, 1, width, device=rgb.device, dtype=rgb.dtype),
@@ -180,6 +202,11 @@ class ExposureChromaGrid(nn.Module):
             .permute(0, 2, 3, 1)
         )
         return self.color_correction(apply_exposure(rgb, sampled[..., 0]), sampled[..., 1:])
+
+    def _apply_local(self, rgb: Tensor, sampled: Tensor) -> Tensor:
+        return self.color_correction(
+            apply_exposure(rgb, sampled[..., 0]), sampled[..., 1:], pointwise=True
+        )
 
     def tv_loss(self) -> Tensor:
         # Same squared-TV normalization as lib_bilagrid, for all nine channels.

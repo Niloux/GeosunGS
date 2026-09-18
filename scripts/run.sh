@@ -4,6 +4,8 @@ set -euo pipefail
 geosungs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$geosungs_root/.venv/bin:$PATH"
 export TORCH_EXTENSIONS_DIR="${TORCH_EXTENSIONS_DIR:-$geosungs_root/.cache/torch_extensions}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$geosungs_root/.cache/triton}"
+export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$geosungs_root/.cache/torchinductor}"
 export GEOSUNGS_BUILD_PROFILE="${GEOSUNGS_BUILD_PROFILE:-full}"
 case "$GEOSUNGS_BUILD_PROFILE" in
     full) ;;
