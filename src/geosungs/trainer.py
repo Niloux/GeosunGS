@@ -230,7 +230,7 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
     eval_steps = set(cfg.train.eval_steps)
     save_steps = set(cfg.train.save_steps)
     logger.info(
-        "开始训练 | step=%s → %s | 本次评估步数=%s | 本次保存步数=%s",
+        "开始训练 | step=%s → %s | 本次评估步数=%s | 本次保存步数=%s（检查点 + 前景 PLY）",
         start,
         end,
         sorted(step for step in eval_steps if start < step <= end),
@@ -379,7 +379,7 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
             # Metrics above may still read the input: recycle only after they are enqueued.
             inputs.release()
             profile.end_step()
-            # Save before evaluation; a failed image export still leaves a resumable model.
+            # Save before evaluation; checkpoint first so a failed PLY export still leaves a resumable model.
             if done in save_steps:
                 with stage(f"保存检查点 step={done}"):
                     checkpoint.save(
@@ -397,6 +397,10 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                         appearance=appearance,
                     )
                 saved_path = output / "checkpoints" / f"step_{done:06d}.pt"
+                # Foreground PLY mirrors this checkpoint; sky keeps its single final sky.ply.
+                ply_path = output / "ply" / f"step_{done:06d}.ply"
+                with stage(f"导出前景 PLY step={done}"):
+                    export_params(params, ply_path)
                 write_stats(
                     output,
                     "checkpoint",
@@ -404,6 +408,8 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                         "step": done,
                         "checkpoint": str(saved_path.relative_to(output)),
                         "checkpoint_bytes": saved_path.stat().st_size,
+                        "ply": str(ply_path.relative_to(output)),
+                        "ply_bytes": ply_path.stat().st_size,
                         "gaussians": len(params["means"]),
                         "sky_gaussians": 0 if sky is None else len(sky["means"]),
                         "seconds": time.monotonic() - started,

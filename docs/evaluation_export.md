@@ -19,7 +19,7 @@ data:
 
 train:
   eval_steps: [3000, 7000]  # 完成的更新次数，不是从零开始的索引
-  save_steps: [3000, 7000, 30000]  # 明确指定检查点保存步数
+  save_steps: [3000, 7000, 30000]  # 明确指定检查点与前景 PLY 保存步数
 
 evaluation:
   lpips: true
@@ -33,7 +33,7 @@ evaluation:
 
 `use_test_split: true` 配合 `test_every: 8` 表示每 8 张留出一张，主评估标记为 `val`。启用外观补偿时，额外评估固定的训练图子集，数量由 `appearance.eval_train_views` 控制。`test_every: 0` 时主评估是全部训练图，标记 `train`，不是泛化指标。`use_test_split: false` 时全部图参与训练，`test_every` 只控制训练图评估采样间隔（允许 1，即全部）。
 
-`train.eval_steps` 和 `train.save_steps` 分别指定评估与检查点保存步数，两者独立。只在完成指定更新次数时执行，训练末步或 `--stop-after` 不隐式追加；需要末步检查点时将该步写入 `save_steps`。空列表 `[]` 关闭对应操作，不接受 `null`。恢复训练只执行恢复点之后的指定步数。省略字段时两者默认均为 `[7000, 30000]`；步数必须位于 `1..train.steps`。训练结束的 PLY 导出保留。
+`train.eval_steps` 和 `train.save_steps` 分别指定评估与检查点保存步数，两者独立。只在完成指定更新次数时执行，训练末步或 `--stop-after` 不隐式追加；需要末步检查点时将该步写入 `save_steps`。空列表 `[]` 关闭对应操作，不接受 `null`。恢复训练只执行恢复点之后的指定步数。省略字段时两者默认均为 `[7000, 30000]`；步数必须位于 `1..train.steps`。训练结束的 PLY 导出保留。每个 `save_steps` 步数除检查点外还导出前景 PLY 到 `ply/step_<步数>.ply`（见下节）。
 
 LPIPS 默认开启，首次运行可能由 torchvision 下载 AlexNet 权重至 Torch Hub 缓存；LPIPS 标定权重由 lpips 包提供。`evaluation.lpips: false` 可禁用感知指标；`evaluation.artifacts: false` 只保留指标和清单，跳过图片和深度渲染。
 
@@ -42,7 +42,7 @@ LPIPS 默认开启，首次运行可能由 torchvision 下载 AlexNet 权重至 
 ## 产物
 
 - 结构化时间序列只写 `stats.csv`，不再重复生成训练／评估 JSONL。终端与 `runtime.log` 供人阅读。
-- `stats.csv` 追加训练、检查点与评估记录：step、split、branch、图像／高斯数量、指标、耗时、峰值显存、检查点文件大小；额外字段放在 details JSON。评估每个外观分支单独一行。恢复到新目录后只记录续训区间，原目录不改动。显存为当前进程的累计分配峰值，时间是当前训练／评估调用的墙钟时间。
+- `stats.csv` 追加训练、检查点与评估记录：step、split、branch、图像／高斯数量、指标、耗时、峰值显存、检查点文件大小；额外字段放在 details JSON。同一步导出的前景 PLY 路径与大小作为 `ply`、`ply_bytes` 记在该检查点记录的 details 中。评估每个外观分支单独一行。恢复到新目录后只记录续训区间，原目录不改动。显存为当前进程的累计分配峰值，时间是当前训练／评估调用的墙钟时间。
 - 直接用浏览器打开 `eval/index.html`，按步数选择报告。报告无需网络或 HTTP 服务；复制整个 eval 目录仍可浏览。
 - `eval/<step>/index.html` 集中显示总体指标和 L／R 缩略图分组，支持按原图名搜索、按 PSNR／LPIPS 排序。点击图像可并排或滑动对比 GT 与渲染、切换补偿分支、查看误差图，支持上一张／下一张及键盘左右键、原始像素尺寸滚动查看。
 - 每张图显示原图相对名称、完整来源路径、相机编号和逐分支指标。分组优先识别原图路径中的 L／R，其次识别文件名末尾的 `-L`／`-R` 或 `_L`／`_R`；无法识别时明确按 `camera_<id>` 分类，不猜测左右镜头。
@@ -68,7 +68,7 @@ scripts/run.sh geosungs evaluate --checkpoint runs/example/checkpoints/step_0300
 
 训练只接受 SH 0 阶，导出也固定为 0 阶，无导出 SH 参数。PLY 包含位置、DC、opacity logit、log scale、归一化 WXYZ 四元数，不写高阶 SH，不烘焙逐帧曝光／网格补偿。二进制小端标准 Gaussian PLY 可供 SuperSplat 等查看器读取。历史高阶检查点明确拒绝导出，不静默丢弃高阶颜色。
 
-训练结束继续自动输出 `model.ply` 和可选的 `sky.ply`。手动导出无需 GPU：
+训练结束继续自动输出 `model.ply` 和可选的 `sky.ply`。另外每个 `train.save_steps` 步数在保存检查点后导出同状态的前景 PLY 到 `ply/step_<步数>.ply`；这是标准前景文件，不含天空，也不烘焙外观补偿。该步同时出现在保存步数列表和末步时，`model.ply` 仍照常写出，两者内容相同、路径不同。手动导出无需 GPU：
 
 ```bash
 scripts/run.sh geosungs export --checkpoint runs/example/checkpoints/step_030000.pt --output exports/model.ply

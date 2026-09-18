@@ -46,7 +46,7 @@ scripts/run.sh geosungs train --config configs/full.yaml \
   --set data.path=/absolute/path/to/scene --set output=/absolute/path/to/fisheye-run
 ```
 
-可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.use_test_split=true` 且 `data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。设置 `data.use_test_split=false, data.test_every=8` 则全部图训练、每 8 张取一张评估。`train.eval_steps: [3000, 7000]` 精确指定评估步数，不自动追加结束步；`[]` 关闭训练中的评估。`train.save_steps: [3000, 7000, 30000]` 指定检查点保存步数，同样不自动追加结束步。这是简单图像级切分，不是时间段或 rig 级切分。
+可选掩码通过 `--set data.masks=masks` 指定，白色／非零代表有效。外部掩码与硬 FOV 掩码取交集。L1、PSNR 仅计有效像素，SSIM 仅计完整有效的 11×11 窗口。`data.use_test_split=true` 且 `data.test_every=8` 时按排序后的图像序号每 8 张留出一张；`data.test_every=0` 使用全部图像训练，并明确将评估标为 `train`。设置 `data.use_test_split=false, data.test_every=8` 则全部图训练、每 8 张取一张评估。`train.eval_steps: [3000, 7000]` 精确指定评估步数，不自动追加结束步；`[]` 关闭训练中的评估。`train.save_steps: [3000, 7000, 30000]` 指定检查点保存步数，同样不自动追加结束步；每个保存步数同时导出同状态的前景 PLY 到 `ply/step_<步数>.ply`。这是简单图像级切分，不是时间段或 rig 级切分。
 
 `DefaultStrategy` 没有硬数量上限；`train.max_gaussians` 仅用于 MCMC。上游的 [3DGUT 文档](https://github.com/nerfstudio-project/gsplat/blob/28e794ca44a4c25ffc39175370c5ee7b38bfcc36/docs/3dgut.md)说明完整 3DGUT 使用 MCMC，训练入口也提示 Default 与 Eval3D 不兼容。框架只禁止 `eval3d=true + strategy=default`；不将该限制泛化为所有鱼眼投影。
 
@@ -73,6 +73,7 @@ scripts/run.sh geosungs train --config configs/full.yaml \
 - `eval/<step>/index.html`：按 L／R 分组的缩略图总览，支持原图名搜索、指标排序、分支切换、大图并排／滑动对比和左右键翻图。
 - `eval/<step>/images/<镜头>/<原图相对路径>/`：保留原图名的图像产物；逐图指标见同次评估的 `metrics.json`。
 - `checkpoints/step_*.pt`：前景／天空 Gaussian、优化器、策略、随机数和采样器状态，步数表示已完成更新次数。
+- `ply/step_*.ply`：每个 `train.save_steps` 步数的同状态前景模型，不含天空，也不烘焙外观补偿。
 - `sky.ply`：启用天空时额外导出的独立天空资产。
 - `model.ply`：标准 Gaussian PLY，保持世界坐标，固定导出 SH 0 阶（DC 颜色）。
 

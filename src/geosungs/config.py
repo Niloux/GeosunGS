@@ -96,7 +96,7 @@ class TrainConfig:
     refine_every: int = 100
     max_gaussians: int = 1000000  # MCMC only; DefaultStrategy has no hard cap.
     eval_steps: list[int] = field(default_factory=lambda: [7000, 30000])
-    save_steps: list[int] = field(default_factory=lambda: [7000, 30000])
+    save_steps: list[int] = field(default_factory=lambda: [7000, 30000])  # .pt + foreground PLY
     log_every: int = 100
 
 
