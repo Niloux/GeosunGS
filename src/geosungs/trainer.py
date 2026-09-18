@@ -18,11 +18,12 @@ from .data import Scene
 from .evaluation import evaluate
 from .initialization import prepare_points
 from .input_pipeline import InputPipeline
-from .losses import masked_psnr, training_photometric
+from .losses import TrainingPhotometric, masked_psnr
 from .model import initialize, make_optimizers
-from .optim import restore_adam
+from .optim import GaussianAdam, restore_adam
 from .profiling import TrainingProfile
 from .progress import logger, progress, reporting, stage
+from .readback import MetricReadback
 from .render import render_scene
 from .sky import clamp_sky_colors, make_sky
 from .stats import write_stats
@@ -100,6 +101,8 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
     np.random.seed(cfg.train.seed)
     torch.manual_seed(cfg.train.seed)
     torch.cuda.manual_seed_all(cfg.train.seed)
+    photometric_loss = TrainingPhotometric()
+    gaussian_adam = GaussianAdam()
     logger.info(
         "GPU=%s | 下采样=%s | 预取线程=%s | 队列=%s",
         torch.cuda.get_device_name(device),
@@ -183,6 +186,8 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                 "cuda": torch.version.cuda,
                 "gpu": torch.cuda.get_device_name(device),
                 "resume": str(Path(resume).resolve()) if resume else None,
+                "photometric_backend": photometric_loss.backend,
+                "gaussian_adam_backend": gaussian_adam.backend,
             },
             indent=2,
         )
@@ -250,13 +255,38 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
         sorted(step for step in eval_steps if start < step <= end),
         sorted(step for step in save_steps if start < step <= end),
     )
-    logger.info("CUDA Adam 更新使用 fused 实现（空参数使用普通路径）")
-    logger.info("训练 SSIM 使用 separable | 评估保持 reference")
+    logger.info("Gaussian Adam=%s | FP32 状态 | 不支持的参数使用 PyTorch", gaussian_adam.backend)
+    logger.info(
+        "训练 L1/SSIM=%s | FP32 完整有效窗口 | 评估保持 reference", photometric_loss.backend
+    )
     if cfg.appearance.mode == "global_local":
         logger.info("局部曝光使用融合实现 | 无梯度评估使用 torch")
     logger.info("首步将加载 CUDA 扩展；若缓存未命中，上游可能进行 JIT 编译")
     started = time.monotonic()
     last_display = started
+
+    def publish_metrics(row):
+        display, log = row.pop("_display"), row.pop("_log")
+        vram = row.pop("_vram")
+        if display:
+            bar.set_postfix(
+                loss=f"{row['loss']:.4f}",
+                G=f"{row['gaussians']:,}",
+                VRAM=f"{vram / 2**30:.2f}GiB",
+                refresh=False,
+            )
+        if log:
+            write_stats(output, "train", row)
+            logger.info(
+                "训练 | %s/%s | loss=%.5f | PSNR=%.2f | Gaussian=%s | 已用=%.1fs",
+                row["step"],
+                end,
+                row["loss"],
+                row["psnr"],
+                f"{row['gaussians']:,}",
+                row["seconds"],
+            )
+
     with (
         InputPipeline(
             scene,
@@ -269,8 +299,10 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
         ) as inputs,
         progress(desc="训练", total=end, initial=start, unit="步") as bar,
         TrainingProfile(output, profile_start, profile_steps) as profile,
+        MetricReadback(publish_metrics) as readbacks,
     ):
         for step in range(start, end):
+            readbacks.poll()
             profile.begin_step(step)
             index = scene.train_ids[
                 torch.randint(len(scene.train_ids), (), generator=sampler).item()
@@ -298,8 +330,11 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                     loss_pixels, _ = appearance.apply(loss_pixels, index, step)
                 with profile.region("appearance_regularization"):
                     global_reg, tv_loss = appearance.regularization(step)
-            with profile.region("photometric"):
-                l1, ssim, psnr = training_photometric(loss_pixels, sample["pixels"], sample["mask"])
+            with (
+                profile.region("photometric"),
+                stage("首次训练损失 / 加载融合内核") if step == start else nullcontext(),
+            ):
+                l1, ssim, psnr = photometric_loss(loss_pixels, sample["pixels"], sample["mask"])
             loss = (1 - cfg.train.ssim_weight) * l1 + cfg.train.ssim_weight * (1 - ssim)
             loss = loss + global_reg + tv_loss
             if cfg.train.opacity_reg:
@@ -318,19 +353,24 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                 if appearance is None
                 else {key: opt.param_groups[0]["lr"] for key, opt in appearance.optimizers.items()}
             )
-            with profile.region("backward"):
+            with (
+                profile.region("backward"),
+                stage("首次反向传播 / 加载融合内核") if step == start else nullcontext(),
+            ):
                 loss.backward()
             if appearance is not None:
                 with profile.region("appearance_update"):
                     appearance.step(step)
-            with profile.region("gaussian_update"):
-                for optimizer in (*optimizers.values(), *sky_optimizers.values()):
-                    optimizer.step()
+            with (
+                profile.region("gaussian_update"),
+                stage("首次 Gaussian 更新 / 加载融合内核") if step == start else nullcontext(),
+            ):
+                gaussian_adam.step((*optimizers.values(), *sky_optimizers.values()))
             if sky is not None:
                 clamp_sky_colors(sky)
             # ADC reads the position gradient, so it must see it before zero_grad.
             if cfg.train.strategy == "adc":
-                kwargs = {"sensor_position": torch.inverse(sample["viewmat"])[..., :3, 3]}
+                kwargs = {"sensor_position": sample["camera_center"]}
             else:
                 kwargs = {"packed": False}
             with profile.region("strategy"):
@@ -340,65 +380,56 @@ def _train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=
                     optimizer.zero_grad(set_to_none=True)
             done = step + 1
             now = time.monotonic()
-            if now - last_display >= 1 or done == start + 1 or done == end:
-                bar.set_postfix(
-                    loss=f"{loss.item():.4f}",
-                    G=f"{len(params['means']):,}",
-                    VRAM=f"{torch.cuda.memory_allocated() / 2**30:.2f}GiB",
-                    refresh=False,
-                )
+            display = now - last_display >= 1 or done == start + 1 or done == end
+            log = done % cfg.train.log_every == 0 or done == end or done == 1
+            if display:
                 last_display = now
             bar.update(1)
-            if done % cfg.train.log_every == 0 or done == end or done == 1:
+            if display or log:
                 row = {
+                    "_display": display,
+                    "_log": log,
+                    "_vram": torch.cuda.memory_allocated(),
                     "step": done,
-                    "loss": loss.item(),
-                    "psnr": psnr.item(),
                     "gaussians": len(params["means"]),
                     "sky_gaussians": 0 if sky is None else len(sky["means"]),
-                    "sky_alpha_loss": sky_alpha.item(),
                     "seconds": time.monotonic() - started,
                     "peak_vram_bytes": torch.cuda.max_memory_allocated(),
+                    "split": "train",
                 }
-                if appearance is not None:
+                values = {"loss": loss}
+                if log:
+                    values.update(psnr=psnr, sky_alpha_loss=sky_alpha)
+                if log and appearance is not None:
                     with torch.no_grad():
                         raw_psnr = masked_psnr(
                             pixels[0].detach().clamp(0, 1), sample["pixels"], sample["mask"]
                         )
+                        saturated = (loss_pixels.detach() <= 0) | (loss_pixels.detach() >= 1)
+                        saturated_fraction = (saturated & sample["mask"][..., None]).sum() / (
+                            sample["mask"].sum() * loss_pixels.shape[-1]
+                        )
+                    values.update(
+                        psnr=raw_psnr,
+                        appearance_psnr=psnr,
+                        appearance_global_reg=global_reg,
+                        appearance_grid_tv=tv_loss,
+                        appearance_saturated_fraction=saturated_fraction,
+                    )
                     row.update(
-                        psnr=raw_psnr.item(),
-                        appearance_psnr=psnr.item(),
                         appearance_mode=cfg.appearance.mode,
-                        appearance_global_reg=global_reg.item(),
-                        appearance_grid_tv=tv_loss.item(),
                         appearance_grid_active=appearance.grid_active(step),
                         appearance_global_lr=appearance_lrs["global"],
                         appearance_grid_lr=appearance_lrs.get("grid", 0.0)
                         if appearance.grid_active(step)
                         else 0.0,
-                        appearance_saturated_fraction=float(
-                            ((loss_pixels.detach() <= 0) | (loss_pixels.detach() >= 1))[
-                                sample["mask"]
-                            ]
-                            .float()
-                            .mean()
-                            .item()
-                        ),
                     )
-                row.update(split="train")
-                write_stats(output, "train", row)
-                logger.info(
-                    "训练 | %s/%s | loss=%.5f | PSNR=%.2f | Gaussian=%s | 已用=%.1fs",
-                    done,
-                    end,
-                    row["loss"],
-                    row["psnr"],
-                    f"{row['gaussians']:,}",
-                    row["seconds"],
-                )
+                readbacks.submit(values, row)
             # Metrics above may still read the input: recycle only after they are enqueued.
             inputs.release()
             profile.end_step()
+            if done in save_steps or done in eval_steps or done == end:
+                readbacks.poll(wait=True)
             # Save before evaluation; checkpoint first so a failed PLY export still leaves a resumable model.
             if done in save_steps:
                 with stage(f"保存检查点 step={done}"):

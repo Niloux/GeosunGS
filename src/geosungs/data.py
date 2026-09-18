@@ -182,6 +182,7 @@ class Scene:
             "name": name,
             "camera": cam,
             "viewmat": torch.tensor(view, device=device)[None],
+            "camera_center": torch.tensor(self.camera_centers[index], device=device),
             "K": torch.tensor(cam.K, device=device)[None],
             "pixels": (
                 torch.from_numpy(pixels)

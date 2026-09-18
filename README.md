@@ -111,11 +111,13 @@ scripts/run.sh geosungs export \
 
 当前展厅配置使用 `data.workers: 4`、`data.prefetch: 8`；队列保持有界，不缓存整套图像。可以调回 2／4 或设 workers=0。进度条 `VRAM` 仅是 PyTorch 当前分配显存，不能代表 GPU 利用率。
 
-训练 SSIM 固定使用 separable：将 11×11 高斯卷积分解为横向与纵向卷积，缓存常量窗口，用定长掩码归约代替布尔索引压缩。保持 sigma=1.5、无 padding 的完整有效窗口与损失权重。评估单独使用 reference，维持指标计算口径。
+CUDA FP32 训练默认使用融合 masked L1＋SSIM：五种局部统计共享可分离卷积，专用反向传播复用工作缓冲。保持 sigma=1.5、11×11 无 padding 的完整有效窗口、FP32 中间量与原损失权重。CPU／其他输入类型使用原 separable 实现；评估单独使用 reference，维持指标计算口径。内核首次使用时由 Triton JIT 编译，运行日志会提示首次损失、反向与参数更新阶段。
 
 CUDA 多线程输入固定使用异步上传，`data.gpu_prefetch: 2` 控制就绪队列。后台通过固定内存和独立 CUDA 流提前上传 RGB／mask／相机张量，GPU 环形槽按尺寸复用；训练步结束后才允许覆盖正在使用的缓冲。额外内存与图像尺寸、gpu_prefetch+1 个槽成正比。`data.workers: 0` 保留无后台线程的同步加载；workers、prefetch、gpu_prefetch 允许在恢复时调整。详见 [输入流水线与 Adam 实施状态](docs/engineering.md#输入流水线与-adam-实施状态)。
 
-CUDA 非空参数固定使用 PyTorch fused Adam；CPU 和空 SHN 参数保留普通实现。保持优化器映射、增密顺序以及检查点中的矩、计数与学习率。旧配置／检查点里的 `data.async_upload`、`train.fused_adam`、`train.ssim_backend`、`appearance.local_backend` 兼容读取并提示忽略，不再提供切回旧训练实现的开关。用户反馈当前组合提速明显，尚无新的量化 profile；没有自动运行测试或训练。
+Gaussian 的 CUDA FP32 Adam 默认跨参数批量更新，保持逐参数优化器映射、FP32 矩状态、计数和学习率；每步重新取得增密可能替换的参数与状态。外观仍使用 PyTorch fused Adam；不支持批量路径的参数／优化器选项回退原 PyTorch 更新。日志指标通过有界固定内存队列异步回读，保留原记录步数并在保存、评估和退出前排空；loss／外观的有限值检查仍在原位置执行。
+
+排查新内核问题时，可在启动命令前设置 `GEOSUNGS_LOSS_BACKEND=separable` 和／或 `GEOSUNGS_ADAM_BACKEND=torch`，恢复上一版对应计算路径。实际选择记入 runtime.log 与 environment.json；JIT／执行失败保留报错，不自动掩盖。旧配置／检查点里的 `data.async_upload`、`train.fused_adam`、`train.ssim_backend`、`appearance.local_backend` 仍兼容读取并提示忽略，不恢复这些 YAML 字段。新融合实现只有静态审阅，未运行测试、内核编译检查或训练，速度和数值表现尚未测量；浮点归约及运算顺序改变，不承诺与旧后端逐位相同。
 
 ## 按需记录正常训练性能
 

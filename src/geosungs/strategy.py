@@ -78,8 +78,6 @@ class GSStrategy:
             state["grad_norm_denom"].zero_()
             if state.get("radii") is not None:
                 state["radii"].zero_()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
         # Opacity reset runs last, as in 3dgrut, so the grown/pruned set is what gets clamped.
         if step > 0 and step < self.refine_stop and step % self.reset_every == 0:
             reset_opa(params=params, optimizers=optimizers, state=state, value=self.reset_opacity)
@@ -108,16 +106,16 @@ class GSStrategy:
         visible, screen = self._view_stats(grads, info, count)
         if self.track_scale2d and screen is not None:
             state["radii"] = torch.maximum(state["radii"], screen)
-        if not bool(visible.any()):
-            return
         norms = grads.detach().norm(dim=-1) / 2
         if self.distance_weighted_grad and sensor_position is not None:
             sensor = torch.as_tensor(
                 sensor_position, device=grads.device, dtype=grads.dtype
             ).reshape(-1, 3)[0]
             norms = norms * (params["means"].detach() - sensor).norm(dim=-1)
-        state["grad_norm_accum"][visible] += norms[visible]
-        state["grad_norm_denom"][visible] += 1
+        # Keep the shape fixed: boolean indexing compacts on CUDA and synchronizes
+        # with the host. where also excludes nonfinite invisible gradients.
+        state["grad_norm_accum"].add_(torch.where(visible, norms, 0))
+        state["grad_norm_denom"].add_(visible)
 
     def _view_stats(self, grads, info, count: int):
         """Return per-Gaussian visibility and the largest normalized screen radius."""
@@ -129,6 +127,8 @@ class GSStrategy:
         # [..., C, N, 2] per-view ellipses; a Gaussian counts once per view it projects into.
         views = radii.reshape(-1, count, radii.shape[-1])
         visible_views = (views > 0).all(dim=-1)
+        if not self.track_scale2d:
+            return visible_views.any(dim=0), None
         screen = views.max(dim=-1).values.masked_fill(~visible_views, 0).max(dim=0).values
         return visible_views.any(dim=0), screen / float(max(width, height))
 

@@ -1,9 +1,44 @@
 """Masked photometric losses; SSIM includes only fully valid 11x11 windows."""
 
+import os
 from functools import lru_cache
 
 import torch
 import torch.nn.functional as F
+
+
+class TrainingPhotometric:
+    """Run-owned fused workspace; the separable implementation remains a fallback."""
+
+    def __init__(self):
+        self.backend = os.environ.get("GEOSUNGS_LOSS_BACKEND", "fused")
+        if self.backend not in ("fused", "separable"):
+            raise ValueError("GEOSUNGS_LOSS_BACKEND must be fused or separable")
+        self.workspace = None
+
+    def __call__(self, pred, target, mask):
+        if min(pred.shape[:2]) < 11:
+            raise ValueError("SSIM requires images at least 11x11")
+        if (
+            self.backend == "fused"
+            and pred.is_cuda
+            and pred.dtype == target.dtype == torch.float32
+            and target.device == mask.device == pred.device
+            and pred.ndim == 3
+            and pred.shape[-1] == 3
+            and target.shape == pred.shape
+            and mask.shape == pred.shape[:2]
+            and mask.dtype == torch.bool
+            and not target.requires_grad
+        ):
+            from ._photometric import Workspace
+            from ._photometric import photometric as fused_photometric
+
+            if self.workspace is None:
+                self.workspace = Workspace()
+            kernel = _separable_windows(pred.device, pred.dtype)[0][0, 0, 0]
+            return fused_photometric(pred, target, mask, kernel, self.workspace)
+        return training_photometric(pred, target, mask)
 
 
 def photometric(pred, target, mask):
