@@ -1,7 +1,7 @@
 """FP32 masked photometric kernels for the single-image training loop.
 
 Like LFS's loss workspace, intermediate buffers are reused across steps. This is
-an independent implementation with GeoSunGS's valid-window SSIM definition:
+an independent implementation with GeosunGS's valid-window SSIM definition:
 Gaussian sigma=1.5, width=11, no padding, and all 121 mask pixels must be valid.
 Five local statistics share two separable passes; the analytic backward uses
 two passes over three derivative fields. No pixel-sized autograd graph is built.

@@ -2,17 +2,17 @@
 
 > 已归档（2026-09-18）：针对旧 LFS 状态的只读源码对照与改造顺序，未实施的部分不再作为待办。文中「输入流水线实施状态」与「Adam 更新实施状态」两节已移入 [架构与迁移边界](../engineering.md)。
 
-2026-09-18：只读检查本机 `/home/wuyou/LichtFeld-Studio` 当前源码，与 GeoSunGS 比较。未运行测试、基准或额外训练；以下是已确认的实现差异，不是各阶段耗时测量，也不承诺达到 LFS 的相同步速。
+2026-09-18：只读检查本机 `/home/wuyou/LichtFeld-Studio` 当前源码，与 GeosunGS 比较。未运行测试、基准或额外训练；以下是已确认的实现差异，不是各阶段耗时测量，也不承诺达到 LFS 的相同步速。
 
 ## 主要结论
 
-LFS 的优势涉及整个执行流程，不能靠增加解码线程或将二维 SSIM 换成两次一维卷积来复现。GeoSunGS 当前仍是 CPU 预取 + 主线程传输 + PyTorch eager 算子／autograd + 多个独立优化器的组合。
+LFS 的优势涉及整个执行流程，不能靠增加解码线程或将二维 SSIM 换成两次一维卷积来复现。GeosunGS 当前仍是 CPU 预取 + 主线程传输 + PyTorch eager 算子／autograd + 多个独立优化器的组合。
 
 当时用户提供约 20.2 步/秒、wait=5.9ms（临时输入计时字段现已移除），对应约 49.5ms/步。wait 仅衡量等待 CPU future 的时间；剩余时间仍包含传输、Python 调度和同步等待，不能直接当作 GPU 计算时间。日志的 VRAM 是 PyTorch allocated，不是利用率。比较 LFS 步速还必须对齐实际图像尺寸、有效区域、Gaussian 数量、渲染后端、曝光模式和增密阶段。
 
 ## 源码差异
 
-| 环节 | LFS 当前实现 | GeoSunGS 当前实现 |
+| 环节 | LFS 当前实现 | GeosunGS 当前实现 |
 | --- | --- | --- |
 | 数据准备 | 压缩缓存、冷热路径、GPU 批量 JPEG 解码、mask 等附属数据队列 | PIL 解码并缩放，每次采样重新处理；只有 CPU future 队列 |
 | GPU 输入 | 非阻塞 decode stream、独立附属数据 stream、完成事件、可复用 decoded frame ring | `InputPipeline.load` 在训练线程逐项 `.to(device)`；没有 pinned staging、独立传输流或 GPU ready queue |

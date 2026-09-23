@@ -79,7 +79,7 @@ def train(cfg, resume=None, stop_after=None, profile_start=1100, profile_steps=0
         raise FileExistsError(f"Output is not empty: {output}; choose a new output directory")
     output.mkdir(parents=True, exist_ok=True)
     with reporting(output / "runtime.log"):
-        logger.info("GeoSunGS | 数据=%s | 输出=%s", cfg.data.path, output)
+        logger.info("GeosunGS | 数据=%s | 输出=%s", cfg.data.path, output)
         logger.info(
             "策略=%s | Eval3D=%s | SH=%s | 外观=%s | 天空=%s",
             cfg.train.strategy,

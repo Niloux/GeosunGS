@@ -3,7 +3,7 @@
 #
 # PPISP formulas adapted from nv-tlabs/ppisp at
 # df33809f7b3b20ac06de088dfc871b144b8fb54d (ppisp_math.cuh and torch_reference.py).
-# Ported from 3dgeer/examples/lib_exposure_correction.py into GeoSunGS.
+# Ported from 3dgeer/examples/lib_exposure_correction.py into GeosunGS.
 # Modified for batched local parameters, nonnegative radiance, and a frozen
 # identity CRF. Global/local decomposition follows LichtFeld's exposure mode.
 # Licensed under the Apache License, Version 2.0:

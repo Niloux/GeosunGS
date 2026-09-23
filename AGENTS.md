@@ -1,4 +1,4 @@
-# GeoSunGS 工程约定
+# GeosunGS 工程约定
 
 ## 测试与检查规则
 

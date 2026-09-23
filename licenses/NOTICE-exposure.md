@@ -9,7 +9,7 @@ Licensed under Apache-2.0; see `Apache-2.0.txt`.
 
 The inherited implementation adapts formulas for batched local parameters,
 nonnegative radiance and a frozen identity CRF. Global/local decomposition follows
-LichtFeld's exposure mode. GeoSunGS adds the surrounding camera/image indexing,
+LichtFeld's exposure mode. GeosunGS adds the surrounding camera/image indexing,
 configuration, training, evaluation, validation and checkpoint integration.
 The inherited formula file retains its attribution and has only formatting and
 provenance-comment changes in this port.

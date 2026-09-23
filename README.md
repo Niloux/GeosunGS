@@ -1,4 +1,4 @@
-# GeoSunGS
+# GeosunGS
 
 基于 gsplat 的模块化、单 GPU 3D Gaussian Splatting 训练框架。第一阶段提供 COLMAP → 训练 → 评估 → 检查点／恢复 → PLY 的完整路径。
 
